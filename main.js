@@ -73,6 +73,50 @@
   const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
   const lsDel = (k) => { try { localStorage.removeItem(k); } catch {} };
 
+  // ── User settings (saved in localStorage; change them in the ⚙ panel) ────
+  const LS_SETTINGS = "zsAgent.settings";
+  const SET_DEFAULTS = {
+    enabled: true,
+    autoCompact: CFG.COMPACT_AFTER_TURNS,
+    delayMinS: CFG.TURN_DELAY_MIN_MS / 1000,
+    delayMaxS: CFG.TURN_DELAY_MAX_MS / 1000,
+    commandTimeoutS: CFG.COMMAND_TIMEOUT_S,
+    maxResultChars: CFG.MAX_RESULT_CHARS,
+    customInstructions: "",
+  };
+  const SET = { ...SET_DEFAULTS, ...lsGet(LS_SETTINGS, {}) };
+  function sanitizeSettings(s) {
+    const num = (v, min, max, d) => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return d;
+      return Math.min(max, Math.max(min, Math.round(n * 10) / 10));
+    };
+    const min = num(s.delayMinS, 0, 120, SET_DEFAULTS.delayMinS);
+    const max = Math.max(min, num(s.delayMaxS, 0, 120, SET_DEFAULTS.delayMaxS));
+    return {
+      enabled: s.enabled !== false,
+      autoCompact: num(s.autoCompact, 1, 200, SET_DEFAULTS.autoCompact),
+      delayMinS: min,
+      delayMaxS: max,
+      commandTimeoutS: num(s.commandTimeoutS, 5, 3600, SET_DEFAULTS.commandTimeoutS),
+      maxResultChars: num(s.maxResultChars, 1000, 150000, SET_DEFAULTS.maxResultChars),
+      customInstructions: String(s.customInstructions == null ? "" : s.customInstructions).slice(0, 4000),
+    };
+  }
+  function applySettings() {
+    CFG.COMPACT_AFTER_TURNS = SET.autoCompact;
+    CFG.TURN_DELAY_MIN_MS = SET.delayMinS * 1000;
+    CFG.TURN_DELAY_MAX_MS = SET.delayMaxS * 1000;
+    CFG.COMMAND_TIMEOUT_S = SET.commandTimeoutS;
+    CFG.MAX_RESULT_CHARS = SET.maxResultChars;
+  }
+  function saveSettings() {
+    Object.assign(SET, sanitizeSettings(SET));
+    applySettings();
+    lsSet(LS_SETTINGS, SET);
+  }
+  applySettings();
+
   // ════════════════════════════════════════════════════════════════════════
   //  BRIDGE ACCESS  (iOS app: through Swift;  desktop browser: direct fetch)
   // ════════════════════════════════════════════════════════════════════════
@@ -123,6 +167,17 @@
       #zs-btns button{flex:1 1 auto;background:#3a3a3c;color:#fff;border:0;border-radius:9px;padding:8px 10px;font:600 13px -apple-system,system-ui,sans-serif}
       #zs-btns button.zs-go{background:#0a84ff} #zs-btns button.zs-stop{background:#ff453a}
       #zs-btns button:disabled{opacity:.35}
+      #zs-set-btn{flex:0 0 auto;min-width:38px}
+      #zs-settings{margin-top:8px;padding-top:8px;border-top:1px solid #ffffff26;display:flex;flex-direction:column;gap:6px}
+      #zs-settings[hidden]{display:none}
+      #zs-settings label{display:flex;flex-direction:column;gap:2px;font-size:12px;opacity:.95}
+      #zs-settings label.zs-check{flex-direction:row;align-items:center;gap:6px;font-size:13px;font-weight:600}
+      #zs-settings input[type=number],#zs-settings textarea{background:#2c2c2e;color:#fff;border:1px solid #ffffff30;
+        border-radius:7px;padding:6px 8px;font:13px -apple-system,system-ui,sans-serif;width:100%;box-sizing:border-box}
+      #zs-settings textarea{resize:vertical;min-height:54px}
+      #zs-settings input[type=checkbox]{width:18px;height:18px;accent-color:#0a84ff}
+      #zs-settings .zs-two{display:flex;gap:6px}
+      #zs-settings .zs-two label{flex:1 1 0}
       #zs-msg{margin-top:8px;padding:8px;border-radius:9px;background:#2c2c2e;white-space:pre-wrap;word-break:break-word}
       #zs-msg[hidden]{display:none} #zs-msg.warn{background:#4a3410} #zs-msg.err{background:#4a1a18}
       #zs-msg b{display:block;margin-bottom:2px}`;
@@ -143,6 +198,22 @@
             <button id="zs-stop" class="zs-stop" disabled>Stop</button>
             <button id="zs-compact">Compact</button>
             <button id="zs-health">Bridge?</button>
+            <button id="zs-set-btn" title="Settings">⚙</button>
+          </div>
+          <div id="zs-settings" hidden>
+            <label class="zs-check"><input type="checkbox" id="zs-set-enabled"> Agent enabled</label>
+            <label>Auto-compact after (tool runs)<input type="number" id="zs-set-compact" min="1" max="200" step="1"></label>
+            <label>Command timeout (seconds)<input type="number" id="zs-set-timeout" min="5" max="3600" step="5"></label>
+            <label>Max result characters<input type="number" id="zs-set-maxchars" min="1000" max="150000" step="1000"></label>
+            <div class="zs-two">
+              <label>Pause min (s)<input type="number" id="zs-set-dmin" min="0" max="120" step="0.5"></label>
+              <label>Pause max (s)<input type="number" id="zs-set-dmax" min="0" max="120" step="0.5"></label>
+            </div>
+            <label>Extra instructions (optional)<textarea id="zs-set-custom" rows="3" placeholder="Extra rules for the agent"></textarea></label>
+            <div id="zs-btns">
+              <button id="zs-set-save" class="zs-go">Save</button>
+              <button id="zs-set-reset">Reset</button>
+            </div>
           </div>
           <div id="zs-msg" hidden></div>
         </div>`;
@@ -152,6 +223,54 @@
       msgEl = root.querySelector("#zs-msg");
       btnStart = root.querySelector("#zs-start"); btnStop = root.querySelector("#zs-stop");
       btnCompact = root.querySelector("#zs-compact");
+      const setBtn = root.querySelector("#zs-set-btn");
+      const setPanel = root.querySelector("#zs-settings");
+      const fEnabled = root.querySelector("#zs-set-enabled");
+      const fCompact = root.querySelector("#zs-set-compact");
+      const fTimeout = root.querySelector("#zs-set-timeout");
+      const fMaxChars = root.querySelector("#zs-set-maxchars");
+      const fMin = root.querySelector("#zs-set-dmin");
+      const fMax = root.querySelector("#zs-set-dmax");
+      const fCustom = root.querySelector("#zs-set-custom");
+      const fillSettings = () => {
+        fEnabled.checked = SET.enabled;
+        fCompact.value = SET.autoCompact;
+        fTimeout.value = SET.commandTimeoutS;
+        fMaxChars.value = SET.maxResultChars;
+        fMin.value = SET.delayMinS;
+        fMax.value = SET.delayMaxS;
+        fCustom.value = SET.customInstructions;
+      };
+      setBtn.addEventListener("click", () => {
+        setPanel.hidden = !setPanel.hidden;
+        if (!setPanel.hidden) fillSettings();
+      });
+      fEnabled.addEventListener("change", () => {
+        SET.enabled = fEnabled.checked;
+        saveSettings();
+        if (!SET.enabled) disableAgent();
+        refresh();
+        toast(SET.enabled ? "Agent turned on." : "Agent turned off.");
+      });
+      root.querySelector("#zs-set-save").addEventListener("click", () => {
+        SET.autoCompact = fCompact.value;
+        SET.commandTimeoutS = fTimeout.value;
+        SET.maxResultChars = fMaxChars.value;
+        SET.delayMinS = fMin.value;
+        SET.delayMaxS = fMax.value;
+        SET.customInstructions = fCustom.value;
+        saveSettings();
+        fillSettings();
+        refresh();
+        toast("Settings saved.");
+      });
+      root.querySelector("#zs-set-reset").addEventListener("click", () => {
+        Object.assign(SET, SET_DEFAULTS, { enabled: SET.enabled });
+        saveSettings();
+        fillSettings();
+        refresh();
+        toast("Settings reset to defaults.");
+      });
       pill.addEventListener("click", () => { box.hidden = !box.hidden; });
       btnStart.addEventListener("click", () => startSession());
       btnStop.addEventListener("click", () => stopLoop());
@@ -186,15 +305,21 @@
       statusEl.textContent = A.status;
       countEl.textContent = `Tool runs: ${A.turns}/${CFG.COMPACT_AFTER_TURNS} · New chats: ${A.compactCount}`;
       const busy = A.running || A.starting || A.compacting;
-      btnStart.disabled = busy;
+      btnStart.disabled = busy || !SET.enabled;
       btnStop.disabled = !(A.running || A.starting) || A.stopping;
-      btnCompact.disabled = !A.started || A.starting || A.compacting;
-      pill.textContent = A.running ? "🤖 Working…" : (A.started ? "🤖 Ready" : "🤖 Agent");
+      btnCompact.disabled = !A.started || A.starting || A.compacting || !SET.enabled;
+      pill.textContent = !SET.enabled ? "🤖 Off" : (A.running ? "🤖 Working…" : (A.started ? "🤖 Ready" : "🤖 Agent"));
     }
     return { build, toast, banner, refresh };
   })();
 
   function setStatus(text) { A.status = text; ui.refresh(); }
+
+  // Switch the whole agent off: stop any work and let the user chat normally.
+  function disableAgent() {
+    if (A.running || A.starting || A.compacting) stopLoop();
+    try { P.setInputLock(false); } catch {}
+  }
 
   // ════════════════════════════════════════════════════════════════════════
   //  WAITING HELPERS
@@ -531,7 +656,7 @@
     }
     if (dt.found && !dt.on) ui.toast("Could not switch DeepThink on automatically - please enable it by hand.");
     if (!(await humanPause("Sending context"))) return null;
-    const base = await submitAndGetBase(ZS.buildSystemPrompt({ carry }));
+    const base = await submitAndGetBase(ZS.buildSystemPrompt({ carry, custom: SET.customInstructions }));
     return A.lastSendOk ? base : null;
   }
 
@@ -575,6 +700,7 @@
   // "Compact" button: ask for a summary now.
   async function manualCompact() {
     if (!A.started || A.compacting || A.starting) return;
+    if (!SET.enabled) { ui.toast("Agent is off. Turn it on in ⚙ Settings."); return; }
     if (A.running) { A.turns = CFG.COMPACT_AFTER_TURNS; ui.toast("Will compact after the current step."); ui.refresh(); return; }
     A.compactPending = true;
     A.stop = false;
@@ -586,7 +712,7 @@
   //  THE AGENT LOOP
   // ════════════════════════════════════════════════════════════════════════
   async function agentLoop(base) {
-    if (A.running) return;
+    if (A.running || !SET.enabled) return;
     A.running = true; A.stop = false; A.stopping = false;
     let truncCount = 0; const MAX_TRUNC = 6;
     let parseErrors = 0; const MAX_PARSE_ERRORS = 4;
@@ -747,6 +873,7 @@
   // ════════════════════════════════════════════════════════════════════════
   async function startSession(carry) {
     if (A.running || A.starting || A.compacting) return;
+    if (!SET.enabled) { ui.toast("Agent is off. Turn it on in ⚙ Settings."); return; }
     A.starting = true; A.stop = false;
     setStatus("Checking the bridge…");
     try {
@@ -771,7 +898,7 @@
         return;
       }
       setStatus("Sending instructions…");
-      const base = await submitAndGetBase(ZS.buildSystemPrompt({ carry: carry || "" }));
+      const base = await submitAndGetBase(ZS.buildSystemPrompt({ carry: carry || "", custom: SET.customInstructions }));
       if (!A.lastSendOk) return;
       lsDel(LS_PENDING);
       A.started = true;
@@ -826,7 +953,7 @@
         }
       }
       if (A.started && key) rememberStartedKey();
-      if (!busy) setStatus(A.started ? "Ready - type your task" : "Idle - tap Start");
+      if (!busy) setStatus(A.started ? "Ready - type your task" : (SET.enabled ? "Idle - tap Start" : "Idle - agent off"));
     } catch {}
   }
 
@@ -835,14 +962,14 @@
   // ════════════════════════════════════════════════════════════════════════
   P.installSendHooks({
     isBlocked: () => A.running || A.starting || A.injecting || A.compacting,
-    isStarted: () => A.started,
+    isStarted: () => A.started && SET.enabled,
     onBlockedAttempt: () => ui.toast("Tap “Start” in the 🤖 panel first to switch the agent on in this chat."),
     onUserMessage: (base) => {
       // Keep the user's own words for the carry-over summary.
       const txt = (P.editorText() || "").trim();
       if (txt) { A.tasks.push(clip(txt, 500)); while (A.tasks.length > 3) A.tasks.shift(); }
       captureSendToken();
-      if (A.started && !A.running) agentLoop(base);
+      if (SET.enabled && A.started && !A.running) agentLoop(base);
     },
     onNativeStop: () => { if (A.running) stopLoop(); },
     onNativeContinue: () => {},
