@@ -531,6 +531,7 @@ final class AgentController: NSObject, ObservableObject, WKNavigationDelegate, W
 struct AgentScreen: View {
     @StateObject private var controller = AgentController()
     @State private var crashReport: String?
+    @State private var crashCopied = false
 
     private let bg = Color(red: 0.07, green: 0.09, blue: 0.14)
     private let card = Color(red: 0.11, green: 0.14, blue: 0.20)
@@ -588,9 +589,16 @@ struct AgentScreen: View {
             .frame(maxHeight: 260)
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.35)))
-            actionButton("Close", primary: true) {
-                CrashReporter.clear()
-                crashReport = nil
+            VStack(spacing: 10) {
+                actionButton(crashCopied ? "Copied" : "Copy report", primary: true) {
+                    UIPasteboard.general.string = report
+                    crashCopied = true
+                }
+                actionButton("Close", primary: false) {
+                    CrashReporter.clear()
+                    crashReport = nil
+                    crashCopied = false
+                }
             }
         }
         .padding(24)
