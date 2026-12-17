@@ -1,0 +1,865 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ============================================================================
+//  main.js  -  the agent: UI panel, response watcher, command loop, compaction
+// ----------------------------------------------------------------------------
+//  Loaded AFTER config.js, parser.js and deepseek.js (the iOS app injects them
+//  in that order), so ZS, ZSParse and ZSProvider already exist here.
+//
+//  What happens, in plain words:
+//   1. You tap "Start". The agent sends the system prompt to DeepSeek.
+//   2. You type a task. The agent watches DeepSeek's reply.
+//   3. When the reply contains a ###ZS### block (e.g. /linux ls -la) the agent
+//      sends it to bridge.py, gets [EXIT_CODE]/[STDOUT]/[STDERR] back and
+//      sends that to DeepSeek as the next message. Repeat.
+//   4. After CONFIG.COMPACT_AFTER_TURNS tool runs it asks DeepSeek for a
+//      /compact summary, opens a New Chat, re-enables DeepThink, pastes the
+//      system prompt + summary and carries on. Files stay in /workspace.
+//   5. Between automated messages it waits a random 3-5 seconds.
+//
+//  Derived from ZeroScript-Free v1.9.2 (core/main.js, GPL-3.0). The response
+//  watcher (waitForResponse), the tab-visibility parking, the "executed turn"
+//  memory and the truncation/continue handling are ported from there.
+//  Removed: Roblox/MCP tools, chips/camouflage, skills, Ko-fi, extension APIs.
+// ============================================================================
+(() => {
+  "use strict";
+  // Never load twice (the app may inject on every page load).
+  if (window.__zsAgentLoaded) return;
+  if (!/(^|\.)deepseek\.com$/.test(location.hostname)) return;
+  window.__zsAgentLoaded = true;
+
+  const P = ZSProvider;
+  const T = P.timings;
+  const CFG = ZS.CONFIG;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // ── Diagnostics: a small ring buffer, readable as window.__zsDiag ─────────
+  const _diag = [];
+  function diag(event, data) {
+    let snap = {};
+    try { snap = { ...P.snapshot(), gen: P.isGenerating() }; } catch {}
+    const e = { iso: new Date().toISOString().slice(11, 23), event, data: data || null, snap };
+    _diag.push(e);
+    if (_diag.length > 300) _diag.shift();
+    try { console.log("[zs-diag]", e.iso, event, JSON.stringify({ ...data, ...snap })); } catch {}
+    try { window.__zsDiag = _diag; } catch {}
+  }
+  P.init({ diag });
+
+  // ── Agent state ───────────────────────────────────────────────────────────
+  const A = {
+    started: false,      // a session (system prompt sent) exists in this chat
+    starting: false,     // sending the system prompt
+    running: false,      // the command loop is active
+    stop: false,         // user pressed Stop
+    stopping: false,
+    injecting: false,    // we are typing/sending a message right now
+    compacting: false,   // opening a new chat
+    compactPending: false, // we asked DeepSeek for /compact and await it
+    sendToken: undefined,  // identity of the last assistant turn BEFORE a send
+    lastSendOk: false,
+    turns: 0,            // tool runs since the last compaction
+    compactCount: 0,     // how many compactions so far
+    ledger: [],          // recent commands (fallback summary)
+    tasks: [],           // the user's own messages (kept verbatim, clipped)
+    lastKey: P.conversationKey(),
+    status: "Idle",
+  };
+
+  // ── Small persistent storage (survives a page reload) ─────────────────────
+  const LS_STARTED = "zsAgent.startedKeys";
+  const LS_PENDING = "zsAgent.pendingBoot";
+  const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+  const lsDel = (k) => { try { localStorage.removeItem(k); } catch {} };
+
+  // ════════════════════════════════════════════════════════════════════════
+  //  BRIDGE ACCESS  (iOS app: through Swift;  desktop browser: direct fetch)
+  // ════════════════════════════════════════════════════════════════════════
+  // In the iOS app the page cannot call http://127.0.0.1 itself (WebKit blocks
+  // it from an https page), so the request goes through the Swift app, which
+  // talks to bridge.py and returns the text.
+  async function bridgeCall(path, body) {
+    const native = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.zsBridge;
+    if (native) return String(await native.postMessage({ path, body: body || {} }));
+    // Fallback for desktop testing (bridge.py allows chat.deepseek.com as origin).
+    const isGet = path === "/health";
+    const res = await fetch(CFG.BRIDGE_URL + path, {
+      method: isGet ? "GET" : "POST",
+      headers: { "Content-Type": "application/json", "X-ZS-Agent": "1" },
+      body: isGet ? undefined : JSON.stringify(body || {}),
+    });
+    return await res.text();
+  }
+
+  async function bridgeHealth() {
+    try {
+      const j = JSON.parse(await bridgeCall("/health"));
+      return { ok: !!j.ok, info: j };
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e) };
+    }
+  }
+
+  // ════════════════════════════════════════════════════════════════════════
+  //  UI PANEL  (small floating box, top-right)
+  // ════════════════════════════════════════════════════════════════════════
+  const ui = (() => {
+    let root, pill, box, statusEl, countEl, msgEl, btnStart, btnStop, btnCompact, msgTimer = null;
+
+    function css() {
+      const s = document.createElement("style");
+      s.textContent = `
+      #zs-root{position:fixed;top:calc(env(safe-area-inset-top,0px) + 6px);right:6px;z-index:2147483647;
+        font:13px/1.35 -apple-system,system-ui,sans-serif;color:#f2f2f7;max-width:min(94vw,340px);}
+      #zs-pill{float:right;background:#1c1c1ee6;border:1px solid #ffffff30;border-radius:18px;padding:6px 11px;
+        font-weight:600;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);}
+      #zs-box{clear:both;margin-top:6px;background:#1c1c1ef2;border:1px solid #ffffff30;border-radius:14px;padding:10px;
+        backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 6px 24px #0007;}
+      #zs-box[hidden]{display:none}
+      #zs-status{font-weight:600;margin-bottom:2px;word-break:break-word}
+      #zs-count{opacity:.7;font-size:12px;margin-bottom:8px}
+      #zs-btns{display:flex;gap:6px;flex-wrap:wrap}
+      #zs-btns button{flex:1 1 auto;background:#3a3a3c;color:#fff;border:0;border-radius:9px;padding:8px 10px;font:600 13px -apple-system,system-ui,sans-serif}
+      #zs-btns button.zs-go{background:#0a84ff} #zs-btns button.zs-stop{background:#ff453a}
+      #zs-btns button:disabled{opacity:.35}
+      #zs-msg{margin-top:8px;padding:8px;border-radius:9px;background:#2c2c2e;white-space:pre-wrap;word-break:break-word}
+      #zs-msg[hidden]{display:none} #zs-msg.warn{background:#4a3410} #zs-msg.err{background:#4a1a18}
+      #zs-msg b{display:block;margin-bottom:2px}`;
+      (document.head || document.documentElement).appendChild(s);
+    }
+
+    function build() {
+      if (document.getElementById("zs-root")) return;
+      css();
+      root = document.createElement("div"); root.id = "zs-root";
+      root.innerHTML = `
+        <div id="zs-pill">🤖 Agent</div>
+        <div id="zs-box" hidden>
+          <div id="zs-status">Idle</div>
+          <div id="zs-count"></div>
+          <div id="zs-btns">
+            <button id="zs-start" class="zs-go">Start</button>
+            <button id="zs-stop" class="zs-stop" disabled>Stop</button>
+            <button id="zs-compact">Compact</button>
+            <button id="zs-health">Bridge?</button>
+          </div>
+          <div id="zs-msg" hidden></div>
+        </div>`;
+      document.body.appendChild(root);
+      pill = root.querySelector("#zs-pill"); box = root.querySelector("#zs-box");
+      statusEl = root.querySelector("#zs-status"); countEl = root.querySelector("#zs-count");
+      msgEl = root.querySelector("#zs-msg");
+      btnStart = root.querySelector("#zs-start"); btnStop = root.querySelector("#zs-stop");
+      btnCompact = root.querySelector("#zs-compact");
+      pill.addEventListener("click", () => { box.hidden = !box.hidden; });
+      btnStart.addEventListener("click", () => startSession());
+      btnStop.addEventListener("click", () => stopLoop());
+      btnCompact.addEventListener("click", () => manualCompact());
+      root.querySelector("#zs-health").addEventListener("click", async () => {
+        const h = await bridgeHealth();
+        if (!h.ok) return banner("err", "Bridge not reachable",
+          "Start bridge.py in iSH (python3 bridge.py) and keep iSH alive. " + (h.error || ""));
+        const t = h.info.tools || {};
+        toast(`Bridge OK · workspace ${h.info.workspace}\npython ${t.python3 ? "✓" : "✗"}  node ${t.node ? "✓" : "✗"}  git ${t.git ? "✓" : "✗"}  gh ${t.gh ? "✓" : "–"}\nGitHub token: ${h.info.github_token ? "found" : "none"}`);
+      });
+      msgEl.addEventListener("click", () => { msgEl.hidden = true; });
+      refresh();
+    }
+
+    function show(kind, title, text, ms) {
+      if (!msgEl) return;
+      msgEl.className = kind || "";
+      msgEl.innerHTML = "";
+      if (title) { const b = document.createElement("b"); b.textContent = title; msgEl.appendChild(b); }
+      msgEl.appendChild(document.createTextNode(text || ""));
+      msgEl.hidden = false;
+      box.hidden = false;
+      clearTimeout(msgTimer);
+      if (ms) msgTimer = setTimeout(() => { msgEl.hidden = true; }, ms);
+    }
+    const toast = (text) => show("", "", text, 7000);
+    const banner = (kind, title, text) => { diag("banner", { title }); show(kind === "limit" ? "err" : kind, title, text, 0); };
+
+    function refresh() {
+      if (!statusEl) return;
+      statusEl.textContent = A.status;
+      countEl.textContent = `Tool runs: ${A.turns}/${CFG.COMPACT_AFTER_TURNS} · New chats: ${A.compactCount}`;
+      const busy = A.running || A.starting || A.compacting;
+      btnStart.disabled = busy;
+      btnStop.disabled = !(A.running || A.starting) || A.stopping;
+      btnCompact.disabled = !A.started || A.starting || A.compacting;
+      pill.textContent = A.running ? "🤖 Working…" : (A.started ? "🤖 Ready" : "🤖 Agent");
+    }
+    return { build, toast, banner, refresh };
+  })();
+
+  function setStatus(text) { A.status = text; ui.refresh(); }
+
+  // ════════════════════════════════════════════════════════════════════════
+  //  WAITING HELPERS
+  // ════════════════════════════════════════════════════════════════════════
+  async function waitFor(pred, timeout) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < timeout) {
+      if (pred()) return true;
+      await sleep(120);
+    }
+    return false;
+  }
+
+  // Park while the app/tab is hidden (iOS: app in background). No time limit:
+  // resuming after an hour must work. Returns false only if the user stopped.
+  // Event-driven (visibilitychange) because timers are throttled when hidden.
+  async function waitVisible() {
+    if (!document.hidden || A.stop) return !A.stop;
+    setStatus("Paused (app in background)…");
+    await new Promise((resolve) => {
+      const done = () => { document.removeEventListener("visibilitychange", onVis); clearInterval(iv); resolve(); };
+      const onVis = () => { if (!document.hidden) done(); };
+      document.addEventListener("visibilitychange", onVis);
+      const iv = setInterval(() => { if (A.stop || !document.hidden) done(); }, 1000);
+    });
+    return !A.stop;
+  }
+  // Same, but reports how long we were parked so deadlines can slide forward.
+  async function parkHidden() {
+    if (!document.hidden || A.stop) return 0;
+    const t0 = Date.now();
+    await waitVisible();
+    const parked = Date.now() - t0;
+    diag("park.resumed", { parkedMs: parked });
+    if (!A.stop) await sleep(400);          // let the site repaint after unhide
+    return parked;
+  }
+
+  // ── The 3-5 second human-like pause between AUTOMATED turns ───────────────
+  // Returns false if the user pressed Stop meanwhile.
+  async function humanPause(label) {
+    const ms = CFG.TURN_DELAY_MIN_MS + Math.random() * (CFG.TURN_DELAY_MAX_MS - CFG.TURN_DELAY_MIN_MS);
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (A.stop) return false;
+      if (document.hidden) { if (!(await waitVisible())) return false; continue; }
+      setStatus(`${label} in ${Math.max(1, Math.ceil((end - Date.now()) / 1000))}s…`);
+      await sleep(250);
+    }
+    return !A.stop;
+  }
+
+  // ════════════════════════════════════════════════════════════════════════
+  //  SENDING A MESSAGE TO DEEPSEEK
+  // ════════════════════════════════════════════════════════════════════════
+  // Remember which assistant turn existed BEFORE we send, so "a new reply
+  // exists" can be tested by identity (DeepSeek virtualizes its message list,
+  // so a plain count can stay flat).
+  function captureSendToken() {
+    A.sendToken = P.lastAssistantId ? P.lastAssistantId() : undefined;
+  }
+
+  // Types `text` into the composer and clicks send (with retries). Returns the
+  // assistant-turn count BEFORE the reply; waitForResponse waits beyond it.
+  async function submitAndGetBase(text) {
+    A.lastSendOk = false;
+    captureSendToken();
+    diag("send", { text: String(text).slice(0, 60), busy: P.isBusyNow() });
+    A.injecting = true;
+    try {
+      // Quick 2-point settle: if the previous reply is still growing, wait for it.
+      const settleItem = P.lastAssistant();
+      const len0 = settleItem ? P.streamLen(settleItem) : 0;
+      await sleep(200);
+      if (settleItem && settleItem === P.lastAssistant() && P.streamLen(settleItem) > len0) {
+        await waitFor(() => !P.isGenerating(), 4000);
+      }
+      const base = P.assistantCount();
+      const preUser = P.userCount();
+      const landed = () => P.userCount() > preUser || P.assistantCount() > base;
+      let tries = 0, messageSent = false;
+      while (!messageSent && !landed() && tries < 4 && !A.stop) {
+        // NEVER type while the app is hidden: background rendering is unreliable
+        // and caused duplicate sends in the original project.
+        if (document.hidden) { if (!(await waitVisible()) || A.stop) break; }
+        await P.typeAndSend(text);
+        // The site clears the textarea once the send is accepted (fast signal).
+        await waitFor(() => {
+          if (P.editorText().trim() === "") messageSent = true;
+          return messageSent || landed();
+        }, 3500);
+        tries++;
+      }
+      A.lastSendOk = !!(messageSent || landed());
+      if (!A.lastSendOk && !A.stop) {
+        diag("send.failed", { tries });
+        ui.banner("warn", "Message could not be sent",
+          `DeepSeek did not accept the message after ${tries} tries. Send a short message yourself (e.g. "continue") to resume.`);
+      }
+      return base;
+    } finally {
+      setTimeout(() => (A.injecting = false), 400);
+    }
+  }
+
+  // Wait the human-like pause, then send. Returns null if the user stopped.
+  async function autoSubmit(text, label) {
+    if (!(await humanPause(label || "Next step"))) return null;
+    return await submitAndGetBase(text);
+  }
+
+  // ════════════════════════════════════════════════════════════════════════
+  //  RESPONSE WATCHER  (decides when DeepSeek is really DONE)
+  // ════════════════════════════════════════════════════════════════════════
+  // Ported from ZeroScript. It combines: the stop-button glyph, the
+  // text-growth meter, reasoning-phase patience, "stuck generating flag"
+  // fallback, blank-read fallback, open-command-block patience and
+  // tab-hidden parking. Returns one of:
+  //   {kind:"tool", calls, errors, item}   a complete command block
+  //   {kind:"parse_error", reason, item}   a block that cannot run
+  //   {kind:"text", text, item}            a normal answer (no command)
+  //   {kind:"truncated"|"empty"|"timeout"|"stopped"|"context_limit"|"too_long"|"no_editor"}
+  async function waitForResponse(base) {
+    const TIMEOUT = T.RESPONSE_TIMEOUT_MS;
+    const STABLE_MS = T.STABLE_MS;
+    const WARMUP_MS = T.WARMUP_MS;
+    const REASON_NOREPLY_MS = T.REASON_NOREPLY_MS;
+    const GEN_STOP_GRACE_MS = 2500;   // gen flag off this long => stop honouring "open block"
+    let lastActiveAt = Date.now();    // INACTIVITY timeout, not total elapsed
+    let started = false, doneSince = 0, lastLimitScan = 0;
+    let lastText = null, lastChangeAt = Date.now(), genFalseSince = 0;
+    let preStartSilent = 0, curItem = null, sawContent = false, warmSince = 0;
+    let lastGoodReply = "", reasonSince = 0, noEditorSince = 0;
+
+    while (Date.now() - lastActiveAt < TIMEOUT) {
+      if (A.stop) return { kind: "stopped" };
+
+      // Never let a deadline expire while the app is in the background.
+      if (document.hidden) {
+        const parked = await parkHidden();
+        if (A.stop) return { kind: "stopped" };
+        if (parked) {
+          lastActiveAt += parked; lastChangeAt += parked;
+          if (doneSince) doneSince += parked;
+          if (genFalseSince) genFalseSince += parked;
+          if (preStartSilent) preStartSilent += parked;
+          if (warmSince) warmSince += parked;
+          if (reasonSince) reasonSince += parked;
+        }
+        continue;
+      }
+
+      const gen = P.isGenerating();
+      if (gen) lastActiveAt = Date.now();         // generating => never time out
+      const d = P.readAssistant();
+      // A new reply turn exists: prefer node IDENTITY (virtualization-proof),
+      // fall back to the count when the identity is unreadable.
+      const curTok = P.lastAssistantId ? P.lastAssistantId() : undefined;
+      const newReply = (curTok !== undefined && curTok !== null)
+        ? (curTok !== A.sendToken)
+        : P.assistantCount() > base;
+
+      // Per-turn tracking: reset when the turn node changes.
+      if (d.item !== curItem) { curItem = d.item; sawContent = false; warmSince = 0; lastGoodReply = ""; }
+      if ((d.reply && d.reply.length) || (d.thinking && d.thinking.length)) sawContent = true;
+      if (d.reply && d.reply.length) lastGoodReply = d.reply;
+
+      if (!started) {
+        // An empty turn CONTAINER can appear seconds before the first token:
+        // require real content (or the generating flag).
+        const hasText = !!((d.reply && d.reply.length) || (d.thinking && d.thinking.length));
+        if (gen || (newReply && hasText)) started = true;
+        else {
+          if (!preStartSilent) preStartSilent = Date.now();
+          if (Date.now() - preStartSilent > 60000) { diag("empty.why", { branch: "preStart" }); return { kind: "empty" }; }
+          await sleep(200);
+          continue;
+        }
+      }
+
+      // Text stability, on whitespace-normalised text so cosmetic re-renders
+      // (syntax highlight, copy-bar churn) never count as "changes".
+      const replyNorm = (d.reply || "").replace(/\s+/g, " ").trim();
+      if (replyNorm !== lastText) { lastText = replyNorm; lastChangeAt = Date.now(); lastActiveAt = Date.now(); }
+      if (gen) genFalseSince = 0; else if (!genFalseSince) genFalseSince = Date.now();
+
+      // Site errors / limits (looks at the site's own chrome, never model text).
+      if (Date.now() - lastLimitScan > 1000) {
+        lastLimitScan = Date.now();
+        const ctx = P.scanError();
+        if (ctx) {
+          if (/^The input box disappeared/.test(ctx)) {
+            if (!noEditorSince) noEditorSince = Date.now();
+            else if (Date.now() - noEditorSince > 10000) return { kind: "no_editor", detail: ctx };
+          } else return { kind: "context_limit", detail: ctx };
+        } else noEditorSince = 0;
+      }
+
+      // Keep waiting while a command block is still being streamed...
+      const blockActive = ZSParse.hasOpenToolBlock(d.reply) && Date.now() - lastChangeAt < 6000;
+      // ...but once generation clearly stopped, an "open block" is DOM churn.
+      const genStopped = !gen && genFalseSince && Date.now() - genFalseSince > GEN_STOP_GRACE_MS;
+      const effectiveBlock = blockActive && !genStopped;
+
+      // Generating flag stuck ON but text frozen for STABLE_MS => treat as done
+      // (never while a command block is still open and the site is generating).
+      const stuckDone = started && d.reply && Date.now() - lastChangeAt > STABLE_MS &&
+        !(gen && ZSParse.hasOpenToolBlock(d.reply));
+      if ((gen || effectiveBlock) && !stuckDone) {
+        doneSince = 0;
+        await sleep(160);
+        continue;
+      }
+
+      if (!doneSince) doneSince = Date.now();
+      if (Date.now() - doneSince < 500) { await sleep(120); continue; }   // 500 ms settle
+
+      // A turn that has produced NOTHING yet is still warming up.
+      if (!sawContent) {
+        if (!warmSince) warmSince = Date.now();
+        if (Date.now() - warmSince < WARMUP_MS) { await sleep(200); continue; }
+        diag("empty.why", { branch: "warmup" });
+        return { kind: "empty" };
+      }
+
+      // Still REASONING (thinking written, no answer yet): keep waiting, bounded.
+      if (d.thinking && d.thinking.length && !(d.reply && d.reply.length) && !P.turnHalted(d.item)) {
+        if (!reasonSince) reasonSince = Date.now();
+        if (Date.now() - reasonSince < REASON_NOREPLY_MS) { await sleep(200); continue; }
+      } else reasonSince = 0;
+
+      // Blank-read guard: this read was empty but the turn had text a moment ago.
+      let r = d.reply;
+      if (!r && lastGoodReply) { r = lastGoodReply; diag("reply.blankReadFallback", { len: r.length }); }
+
+      // "Conversation too long" notices are always SHORT system messages.
+      if (r.length < 400 && P.isTooLongMsg(r)) return { kind: "too_long" };
+
+      // ── classify ──
+      if (ZSParse.hasToolSignature(r)) {
+        const parsed = ZSParse.parseBlocks(r);
+        if (parsed.open) {
+          // Block never closed. A site "Continue" button => it was truncated.
+          if (P.findContinueBtn()) return { kind: "truncated", text: r, item: d.item };
+          return { kind: "parse_error", reason: "unclosed", item: d.item };
+        }
+        if (parsed.calls.length) return { kind: "tool", calls: parsed.calls, errors: parsed.errors, item: d.item };
+        if (parsed.errors.length) return { kind: "parse_error", reason: parsed.errors[0], item: d.item };
+      }
+      // DeepSeek's own tool-call markup instead of our block.
+      if (ZSParse.DSML_RE.test(r)) { diag("cmd.dsml", { len: r.length }); return { kind: "parse_error", reason: "dsml", item: d.item }; }
+      // The site's native "Continue" button => reply cut off by a length limit.
+      if (P.findContinueBtn()) return { kind: "truncated", text: r, item: d.item };
+      if (r === "") { diag("empty.why", { branch: "finalBlank" }); return { kind: "empty" }; }
+      return { kind: "text", text: r, item: d.item };
+    }
+    return { kind: "timeout" };
+  }
+
+  // ════════════════════════════════════════════════════════════════════════
+  //  "ALREADY RAN THIS TURN" MEMORY  (idempotent execution)
+  // ════════════════════════════════════════════════════════════════════════
+  // DeepSeek recycles DOM nodes of long chats, so we remember executed turns
+  // by the site's stable per-turn key (not by the node) + a text prefix.
+  const executed = new Map();
+  const turnId = (item) => {
+    const k = P.itemKey(item);
+    return `${P.conversationKey()}|${k != null ? "k" + k : "?"}`;
+  };
+  function rememberExecuted(item) {
+    try { const pref = (P.itemText(item) || "").slice(0, 80); if (pref.trim().length >= 12) executed.set(turnId(item), pref); } catch {}
+  }
+  function wasExecuted(item) {
+    try { const pref = executed.get(turnId(item)); return pref != null && (P.itemText(item) || "").startsWith(pref); } catch { return false; }
+  }
+
+  // ════════════════════════════════════════════════════════════════════════
+  //  RUNNING A COMMAND ON THE BRIDGE
+  // ════════════════════════════════════════════════════════════════════════
+  // Returns the text to send to DeepSeek.
+  async function runCall(call) {
+    const timeout = CFG.COMMAND_TIMEOUT_S;
+    let out;
+    try {
+      out = await bridgeCall("/run", { cmd: call.cmd, arg: call.arg, timeout });
+    } catch (e) {
+      diag("bridge.error", { msg: String((e && e.message) || e) });
+      return { text: ZS.FEEDBACK.bridgeOffline(String((e && e.message) || e)), exit: -1 };
+    }
+    const m = /^\[EXIT_CODE\]\s*\n(-?\d+)/.exec(out);
+    const exit = m ? parseInt(m[1], 10) : -1;
+    return { text: ZS.formatResult(call, out), exit };
+  }
+
+  function pushLedger(call, exit) {
+    const first = (call.arg || "").split("\n")[0].slice(0, 90);
+    A.ledger.push(`/${call.cmd} ${first}${(call.arg || "").includes("\n") ? " ..." : ""}  -> exit ${exit}`);
+    while (A.ledger.length > CFG.LEDGER_SIZE) A.ledger.shift();
+  }
+
+  // ════════════════════════════════════════════════════════════════════════
+  //  COMPACTION  (summary -> New Chat -> DeepThink -> system prompt + summary)
+  // ════════════════════════════════════════════════════════════════════════
+  const clip = (s, n) => { s = String(s || ""); return s.length > n ? s.slice(0, n) + "…" : s; };
+
+  // What gets pasted into the new chat after the system prompt.
+  function buildCarry(summary) {
+    let c = String(summary || "").trim();
+    if (A.tasks.length) {
+      c += "\n\nThe user's own messages so far (verbatim, oldest first, clipped):\n" +
+        A.tasks.map((t, i) => `${i + 1}. ${t}`).join("\n");
+    }
+    if (A.ledger.length) c += "\n\nMost recent commands run (oldest first):\n" + A.ledger.map((l) => "- " + l).join("\n");
+    return c;
+  }
+
+  // Used when DeepSeek could not write a summary (chat already full / errors).
+  function fallbackSummary(lastText, why) {
+    return `(Automatic summary: ${why || "the previous chat ended before a summary could be written"}.)\n` +
+      "The goal is in the user's messages below. All work so far is saved as files in /workspace and in git history.\n" +
+      "First action: run /linux ls -la && git log --oneline -5 2>/dev/null to see the current state, then continue." +
+      (lastText ? `\n\nLast thing the assistant wrote:\n${clip(lastText, 1200)}` : "");
+  }
+
+  // After the new chat is open and empty: pick the model mode, make sure
+  // DeepThink is ON, then send system prompt + carry. Returns base or null.
+  async function bootNewChat(carry) {
+    const mode = await P.ensureComposerReady("compact");
+    const dt = await P.ensureDeepThinkOn();
+    diag("compact.mode", { ready: mode && mode.ready, deepThinkFound: dt.found, deepThinkOn: dt.on });
+    if (!mode || !mode.ready) {
+      ui.banner("warn", "DeepSeek mode not ready", (mode && mode.detail) || "Could not prepare the new chat. Reload the page and tap Start.");
+      return null;
+    }
+    if (dt.found && !dt.on) ui.toast("Could not switch DeepThink on automatically - please enable it by hand.");
+    if (!(await humanPause("Sending context"))) return null;
+    const base = await submitAndGetBase(ZS.buildSystemPrompt({ carry }));
+    return A.lastSendOk ? base : null;
+  }
+
+  // Opens a new chat and continues there. Returns the new `base`, or null on failure.
+  async function compactAndContinue(summary, why) {
+    if (A.compacting) return null;
+    A.compacting = true;
+    setStatus("Compacting: opening a new chat…");
+    const carry = buildCarry(summary);
+    lsSet(LS_PENDING, { carry, ts: Date.now() });        // survives a page reload
+    diag("compact.begin", { len: carry.length, why });
+    let ok = false;
+    try {
+      if (!(await humanPause("Opening new chat"))) return null;
+      await P.openNewChat();                              // may reload the page (then resumeAfterReload takes over)
+      const fresh = await waitFor(() => P.isFreshChat(), 20000);
+      if (!fresh) {
+        ui.banner("warn", "New chat did not open", "Open a new chat by hand, then tap Start. Your summary is saved and will be used (for 15 minutes).");
+        return null;
+      }
+      if (A.stop) return null;
+      const base = await bootNewChat(carry);
+      if (base === null) return null;
+      lsDel(LS_PENDING);
+      A.turns = 0; A.compactCount++; A.ledger = []; A.compactPending = false;
+      A.started = true;
+      setStatus("Continuing in the new chat…");
+      diag("compact.done", { count: A.compactCount });
+      ok = true;
+      return base;
+    } catch (e) {
+      diag("compact.error", { msg: String((e && e.message) || e) });
+      ui.banner("warn", "Compaction failed", String((e && e.message) || e));
+      return null;
+    } finally {
+      A.compacting = false;
+      if (!ok && A.stop) lsDel(LS_PENDING);   // user cancelled: forget the saved summary
+    }
+  }
+
+  // "Compact" button: ask for a summary now.
+  async function manualCompact() {
+    if (!A.started || A.compacting || A.starting) return;
+    if (A.running) { A.turns = CFG.COMPACT_AFTER_TURNS; ui.toast("Will compact after the current step."); ui.refresh(); return; }
+    A.compactPending = true;
+    A.stop = false;
+    const base = await submitAndGetBase(ZS.FEEDBACK.compactRequest);
+    if (A.lastSendOk) agentLoop(base); else A.compactPending = false;
+  }
+
+  // ════════════════════════════════════════════════════════════════════════
+  //  THE AGENT LOOP
+  // ════════════════════════════════════════════════════════════════════════
+  async function agentLoop(base) {
+    if (A.running) return;
+    A.running = true; A.stop = false; A.stopping = false;
+    let truncCount = 0; const MAX_TRUNC = 6;
+    let parseErrors = 0; const MAX_PARSE_ERRORS = 4;
+    let compactTries = 0, emergency = 0, dupSkips = 0;
+    P.setInputLock(true);
+    setStatus("Waiting for DeepSeek…");
+    diag("loop.start", { base });
+    try {
+      while (!A.stop) {
+        if (document.hidden && !A.stop) { if (!(await waitVisible()) || A.stop) break; }
+        setStatus(A.compactPending ? "Waiting for the summary…" : "Waiting for DeepSeek…");
+        const res = await waitForResponse(base);
+        diag("response", { kind: res.kind });
+        if (A.stop || res.kind === "stopped") break;
+
+        // ── site limits: carry on in a fresh chat instead of dying ──
+        if (res.kind === "context_limit" || res.kind === "too_long") {
+          if (emergency < 2) {
+            emergency++;
+            ui.toast("DeepSeek's chat is full - continuing in a new chat.");
+            const nb = await compactAndContinue(fallbackSummary("", "DeepSeek reported the chat was too long"), "limit");
+            if (nb === null) break;
+            base = nb; continue;
+          }
+          ui.banner("limit", "Conversation too long", "DeepSeek keeps reporting a length limit. Start a new chat and tap Start.");
+          break;
+        }
+        if (res.kind === "no_editor") { ui.banner("warn", "Input box missing", res.detail || "The DeepSeek input box disappeared. Reload the page."); break; }
+        if (res.kind === "timeout") { ui.banner("warn", "No response from DeepSeek", "DeepSeek did not respond in time. The loop stopped."); break; }
+        if (res.kind === "empty") { ui.banner("warn", "DeepSeek returned an empty reply", "Nothing was run. Send \"continue\" or tap Start in a new chat."); break; }
+
+        // ── reply cut off by a length limit: continue the SAME turn ──
+        if (res.kind === "truncated") {
+          if (P.turnHalted(res.item)) { diag("truncated.halted"); break; }
+          if (truncCount < MAX_TRUNC) {
+            truncCount++;
+            if (P.clickContinueBtn() && await waitFor(() => P.isGenerating(), 2500)) { diag("truncated.continued"); continue; }
+            ui.toast("Reply was cut off - asking DeepSeek to continue…");
+            base = await autoSubmit(ZS.FEEDBACK.truncated, "Resuming");
+            if (base === null) break;
+            continue;
+          }
+          ui.banner("warn", "Reply kept getting cut off", "Try a smaller task or tap Compact.");
+          break;
+        }
+        truncCount = 0;
+
+        // ── we asked for /compact: expect exactly that ──
+        if (A.compactPending) {
+          const c = res.kind === "tool" && res.calls.length === 1 ? res.calls[0] : null;
+          let summary = null;
+          if (c && c.cmd === "compact" && c.arg.trim()) summary = c.arg.trim();
+          else if (compactTries < 2) {
+            compactTries++;
+            base = await autoSubmit(c && c.cmd === "compact" ? ZS.FEEDBACK.compactEmpty : ZS.FEEDBACK.compactRetry, "Retrying summary");
+            if (base === null) break;
+            continue;
+          } else {
+            // Give up asking; use any prose the model wrote, else the local ledger.
+            const prose = res.kind === "text" ? res.text : "";
+            summary = prose.length > 120 ? prose : fallbackSummary(prose, "the model did not produce a /compact block");
+          }
+          compactTries = 0;
+          const nb = await compactAndContinue(summary, "auto");
+          if (nb === null) break;
+          base = nb; continue;
+        }
+
+        // ── malformed command: tell the model exactly what to fix ──
+        if (res.kind === "parse_error") {
+          if (++parseErrors > MAX_PARSE_ERRORS) {
+            ui.banner("warn", "Command keeps failing to parse", "DeepSeek could not produce a readable command block. Send a hint yourself.");
+            break;
+          }
+          ui.toast("Command could not be read - asking DeepSeek to rewrite it.");
+          base = await autoSubmit(ZS.FEEDBACK.parseError(res.reason), "Retrying");
+          if (base === null) break;
+          continue;
+        }
+
+        // ── a plain answer: the task is finished ──
+        if (res.kind === "text") break;
+
+        // ── a command ──
+        if (res.kind === "tool") {
+          parseErrors = 0;
+          if (res.calls.length > 1) {
+            base = await autoSubmit(ZS.FEEDBACK.multiTool(res.calls.length), "Retrying");
+            if (base === null) break;
+            continue;
+          }
+          const call = res.calls[0];
+          if (!ZS.COMMANDS.includes(call.cmd)) {
+            base = await autoSubmit(ZS.FEEDBACK.unknownCommand(call.cmd), "Retrying");
+            if (base === null) break;
+            continue;
+          }
+          // /compact written by the model on its own initiative.
+          if (call.cmd === "compact") {
+            if (!call.arg.trim()) { base = await autoSubmit(ZS.FEEDBACK.compactEmpty, "Retrying"); if (base === null) break; continue; }
+            const nb = await compactAndContinue(call.arg.trim(), "model");
+            if (nb === null) break;
+            base = nb; continue;
+          }
+          // Idempotency: never run the same turn twice.
+          if (wasExecuted(res.item)) {
+            diag("tool.duplicateSkipped", { cmd: call.cmd });
+            if (++dupSkips > 5) { ui.banner("warn", "Loop stuck", "The same command was seen again and again. Tap Stop and send a message."); break; }
+            await sleep(2000); continue;
+          }
+          dupSkips = 0;
+          rememberExecuted(res.item);
+
+          setStatus("Running " + ZSParse.describe(call));
+          diag("tool.start", { cmd: call.cmd });
+          const out = await runCall(call);
+          if (A.stop) break;
+          A.turns++; pushLedger(call, out.exit); ui.refresh();
+          diag("tool.done", { cmd: call.cmd, exit: out.exit });
+
+          let toSend = out.text;
+          // Time to compact? Piggy-back the request on this result (saves a turn).
+          if (A.turns >= CFG.COMPACT_AFTER_TURNS) {
+            A.compactPending = true; compactTries = 0;
+            toSend += "\n\n" + ZS.FEEDBACK.compactRequest;
+            diag("compact.requested", { turns: A.turns });
+          }
+          base = await autoSubmit(toSend, "Sending result");
+          if (base === null) break;
+          continue;
+        }
+        break; // unknown kind: stop safely
+      }
+    } catch (e) {
+      diag("loop.error", { msg: String((e && e.message) || e) });
+      ui.banner("warn", "Internal loop error", String((e && e.message) || e));
+    } finally {
+      A.running = false; A.stop = false; A.stopping = false;
+      A.compactPending = false;
+      P.setInputLock(false);                 // always unlock the input box
+      setStatus(A.started ? "Ready - type your task" : "Idle");
+      diag("loop.end");
+    }
+  }
+
+  function stopLoop() {
+    if (A.stopping) return;
+    diag("stopLoop");
+    A.stop = true; A.stopping = true;
+    setStatus("Stopping…");
+    try { P.stopGeneration(); } catch {}
+    bridgeCall("/cancel", {}).catch(() => {});   // kill a running command
+    ui.refresh();
+  }
+
+  // ════════════════════════════════════════════════════════════════════════
+  //  STARTING A SESSION
+  // ════════════════════════════════════════════════════════════════════════
+  async function startSession(carry) {
+    if (A.running || A.starting || A.compacting) return;
+    A.starting = true; A.stop = false;
+    setStatus("Checking the bridge…");
+    try {
+      // A compaction that could not open a new chat leaves its summary behind:
+      // use it (for 15 minutes) so the work carries over.
+      if (carry === undefined) {
+        const pend = lsGet(LS_PENDING, null);
+        if (pend && Date.now() - (pend.ts || 0) < 15 * 60 * 1000 && P.chatIsEmpty()) {
+          carry = pend.carry;
+          ui.toast("Using the saved summary from your previous chat.");
+        }
+      }
+      const h = await bridgeHealth();
+      if (!h.ok) {
+        ui.banner("err", "Bridge not reachable",
+          "Open the iSH app and run:  cd /workspace && python3 bridge.py\nKeep iSH running, then tap Start again.\n" + (h.error || ""));
+        return;
+      }
+      const mode = await P.ensureComposerReady("startup");
+      if (!mode || !mode.ready) {
+        ui.banner("warn", "DeepSeek mode not ready", (mode && mode.detail) || "Open a new chat or reload the page, then tap Start.");
+        return;
+      }
+      setStatus("Sending instructions…");
+      const base = await submitAndGetBase(ZS.buildSystemPrompt({ carry: carry || "" }));
+      if (!A.lastSendOk) return;
+      lsDel(LS_PENDING);
+      A.started = true;
+      rememberStartedKey();
+      A.starting = false;
+      agentLoop(base);                    // waits for the "Ready." reply (or first command)
+    } catch (e) {
+      ui.banner("warn", "Start failed", String((e && e.message) || e));
+    } finally {
+      A.starting = false;
+      ui.refresh();
+    }
+  }
+
+  // After a page reload in the middle of a compaction: finish the job.
+  async function resumeAfterReload() {
+    const pend = lsGet(LS_PENDING, null);
+    if (!pend) return;
+    if (Date.now() - (pend.ts || 0) > 10 * 60 * 1000) { lsDel(LS_PENDING); return; }
+    setStatus("Resuming after new chat…");
+    if (!(await waitFor(() => P.isFreshChat(), 30000))) {
+      ui.banner("warn", "Could not resume", "Open a new empty chat and tap Start - your carried-over summary will be used.");
+      return;
+    }
+    A.compacting = true;
+    let base = null;
+    try { base = await bootNewChat(pend.carry); } finally { A.compacting = false; }
+    if (base === null) return;
+    lsDel(LS_PENDING);
+    A.started = true; A.turns = 0; A.compactCount++;
+    rememberStartedKey();
+    agentLoop(base);
+  }
+
+  // ── Remember which conversations have an active session (reload-proof) ────
+  function rememberStartedKey() {
+    const key = P.conversationKey();
+    if (!key) return;
+    const keys = new Set(lsGet(LS_STARTED, []));
+    if (!keys.has(key)) { keys.add(key); lsSet(LS_STARTED, [...keys].slice(-50)); }
+  }
+  // Runs every 1.5 s: keeps A.started correct when you switch conversations.
+  function syncSession() {
+    try {
+      const key = P.conversationKey();
+      const busy = A.running || A.starting || A.compacting;
+      if (key !== A.lastKey) {
+        const prev = A.lastKey; A.lastKey = key;
+        if (!busy) {
+          // A brand-new chat just received its id: it is the SAME chat, keep going.
+          if (!(prev === "" && key !== "" && A.started)) A.started = key ? new Set(lsGet(LS_STARTED, [])).has(key) : false;
+        }
+      }
+      if (A.started && key) rememberStartedKey();
+      if (!busy) setStatus(A.started ? "Ready - type your task" : "Idle - tap Start");
+    } catch {}
+  }
+
+  // ════════════════════════════════════════════════════════════════════════
+  //  YOUR OWN MESSAGES  (typed in DeepSeek's normal box)
+  // ════════════════════════════════════════════════════════════════════════
+  P.installSendHooks({
+    isBlocked: () => A.running || A.starting || A.injecting || A.compacting,
+    isStarted: () => A.started,
+    onBlockedAttempt: () => ui.toast("Tap “Start” in the 🤖 panel first to switch the agent on in this chat."),
+    onUserMessage: (base) => {
+      // Keep the user's own words for the carry-over summary.
+      const txt = (P.editorText() || "").trim();
+      if (txt) { A.tasks.push(clip(txt, 500)); while (A.tasks.length > 3) A.tasks.shift(); }
+      captureSendToken();
+      if (A.started && !A.running) agentLoop(base);
+    },
+    onNativeStop: () => { if (A.running) stopLoop(); },
+    onNativeContinue: () => {},
+  });
+
+  // ════════════════════════════════════════════════════════════════════════
+  //  GO
+  // ════════════════════════════════════════════════════════════════════════
+  function boot() {
+    if (!document.body) { setTimeout(boot, 200); return; }
+    ui.build();
+    syncSession();
+    setInterval(syncSession, 1500);
+    setTimeout(resumeAfterReload, 1500);
+    // Handy for debugging from a desktop console.
+    window.__zsAgent = { A, startSession, stopLoop, manualCompact, bridgeCall, diag: () => _diag };
+    diag("agent.loaded", { compactAfter: CFG.COMPACT_AFTER_TURNS });
+  }
+  boot();
+})();

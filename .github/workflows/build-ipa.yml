@@ -1,0 +1,57 @@
+# Builds an UNSIGNED .ipa you can sideload with SideStore.
+# Runs automatically on every push to main, or by hand:
+#   GitHub -> Actions tab -> "Build unsigned IPA" -> Run workflow.
+# The result is under the finished run, section "Artifacts": DeepSeekAgent-ipa
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate the Xcode project from project.yml
+        run: xcodegen generate
+
+      - name: Build the app (no code signing)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project DeepSeekAgent.xcodeproj \
+            -scheme DeepSeekAgent \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package the .ipa
+        run: |
+          APP="build/Build/Products/Release-iphoneos/DeepSeekAgent.app"
+          test -d "$APP" || { echo "App not found at $APP"; find build -name '*.app' -maxdepth 6; exit 1; }
+          # The scripts must be inside the app, or the agent will not load:
+          for f in config parser deepseek main; do test -f "$APP/$f.js" || { echo "Missing $f.js in app"; exit 1; }; done
+          rm -rf Payload DeepSeekAgent.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry DeepSeekAgent.ipa Payload
+          ls -lh DeepSeekAgent.ipa
+
+      - name: Upload the .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeepSeekAgent-ipa
+          path: DeepSeekAgent.ipa
+          if-no-files-found: error

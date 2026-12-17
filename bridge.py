@@ -1,0 +1,459 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# =============================================================================
+#  bridge.py  -  the "hands" of the DeepSeek coding agent.
+# -----------------------------------------------------------------------------
+#  Runs INSIDE Alpine Linux (for example the iSH app on iPhone) and does ONE job:
+#  receive a command from the app, run it inside /workspace, and send back
+#
+#      [EXIT_CODE]
+#      0
+#      [STDOUT]
+#      ...what the command printed...
+#      [STDERR]
+#      ...what the command complained about...
+#
+#  Needs only Python 3 (no pip packages). Also uses node, git and (optionally)
+#  gh if you ask the agent to use them.
+#
+#  Start it:        cd /workspace && python3 bridge.py
+#  Stop it:         press Ctrl+C
+#  Quick test:      open  http://127.0.0.1:8765/health  in Safari
+#
+#  Replaces the Roblox-Studio / MCP bridge of ZeroScript-Free v1.9.2 (GPL-3.0).
+#
+#  SAFETY: this program lets whoever can reach it run shell commands. It only
+#  listens on 127.0.0.1 (this device) by default, rejects requests that come
+#  from web pages other than chat.deepseek.com, and needs a custom header that
+#  ordinary web pages cannot send. Do NOT change HOST to 0.0.0.0 on a network
+#  you do not fully trust.
+# =============================================================================
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# ----------------------------------------------------------------------------
+#  SETTINGS  (edit here, or set the environment variable of the same name)
+# ----------------------------------------------------------------------------
+WORKSPACE = os.environ.get("ZS_WORKSPACE", "/workspace")  # where all work happens
+HOST = os.environ.get("ZS_HOST", "127.0.0.1")             # 127.0.0.1 = this device only
+PORT = int(os.environ.get("ZS_PORT", "8765"))             # must match BRIDGE_URL in config.js
+DEFAULT_TIMEOUT_S = int(os.environ.get("ZS_TIMEOUT", "120"))  # kill commands after this
+MAX_STREAM_CHARS = int(os.environ.get("ZS_MAX_OUT", "30000"))  # per stdout / stderr
+ALLOWED_ORIGINS = {"https://chat.deepseek.com"}           # web pages allowed to call us
+# GitHub token for `git push` / `gh`: put it in the env var GITHUB_TOKEN, or in
+# a file whose path is below (the file is NOT inside /workspace, so it is never
+# committed). Create one at https://github.com/settings/tokens (scope: "repo",
+# plus "workflow" if the agent should edit workflow files).
+TOKEN_FILE = os.environ.get("ZS_GITHUB_TOKEN_FILE", os.path.expanduser("~/.github_token"))
+
+# git sub-commands accepted when the model forgets to write "git" first.
+GIT_SUBCOMMANDS = {
+    "status", "add", "commit", "push", "pull", "fetch", "clone", "init", "log",
+    "diff", "branch", "checkout", "switch", "merge", "rebase", "remote", "config",
+    "stash", "tag", "reset", "restore", "show",
+}
+
+ASKPASS_PATH = "/tmp/zs_git_askpass.sh"
+_run_lock = threading.Lock()      # one command at a time
+_current = {"proc": None}         # the running process (so /cancel can kill it)
+
+
+# ----------------------------------------------------------------------------
+#  Helpers
+# ----------------------------------------------------------------------------
+def read_token():
+    """Returns the GitHub token or ''."""
+    tok = os.environ.get("GITHUB_TOKEN", "").strip()
+    if tok:
+        return tok
+    try:
+        with open(TOKEN_FILE, "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def ensure_askpass():
+    """A tiny script git calls to get the username / password (token)."""
+    script = (
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        '  *sername*) echo "x-access-token" ;;\n'
+        '  *) cat "$ZS_TOKEN_FILE" 2>/dev/null || echo "$GITHUB_TOKEN" ;;\n'
+        "esac\n"
+    )
+    try:
+        with open(ASKPASS_PATH, "w", encoding="utf-8") as fh:
+            fh.write(script)
+        os.chmod(ASKPASS_PATH, 0o700)
+    except OSError as exc:
+        print(f"[bridge] warning: could not write {ASKPASS_PATH}: {exc}")
+
+
+def git_identity_missing():
+    """True if git has no user.name / user.email configured."""
+    if not shutil.which("git"):
+        return False
+    for key in ("user.name", "user.email"):
+        r = subprocess.run(["git", "config", "--global", "--get", key],
+                           capture_output=True, text=True)
+        if not r.stdout.strip():
+            return True
+    return False
+
+
+def base_env():
+    env = dict(os.environ)
+    env.update({
+        "PYTHONUNBUFFERED": "1",
+        "TERM": "dumb",
+        "NO_COLOR": "1",
+        "GIT_PAGER": "cat",
+        "PAGER": "cat",
+        "GIT_TERMINAL_PROMPT": "0",
+    })
+    env.pop("GITHUB_TOKEN", None)    # the token is NOT visible to /linux, /py, /node
+    env.pop("GH_TOKEN", None)
+    return env
+
+
+def github_env():
+    """Environment for /github only: lets git push and gh authenticate."""
+    env = base_env()
+    token = read_token()
+    if token:
+        env["GITHUB_TOKEN"] = token
+        env["GH_TOKEN"] = token
+        env["GIT_ASKPASS"] = ASKPASS_PATH
+        env["ZS_TOKEN_FILE"] = TOKEN_FILE if os.path.exists(TOKEN_FILE) else "/dev/null"
+    if GIT_IDENTITY_FALLBACK:
+        env.setdefault("GIT_AUTHOR_NAME", "DeepSeek Agent")
+        env.setdefault("GIT_AUTHOR_EMAIL", "agent@users.noreply.github.com")
+        env.setdefault("GIT_COMMITTER_NAME", "DeepSeek Agent")
+        env.setdefault("GIT_COMMITTER_EMAIL", "agent@users.noreply.github.com")
+    return env
+
+
+def clip(text, limit=MAX_STREAM_CHARS):
+    """Keep the start and the end of very long output."""
+    if len(text) <= limit:
+        return text
+    head = int(limit * 0.6)
+    tail = limit - head
+    omitted = len(text) - limit
+    return (text[:head] + f"\n[... {omitted} characters omitted by bridge.py ...]\n" +
+            text[-tail:])
+
+
+def scrub(text):
+    """Never let the GitHub token reach the AI."""
+    tok = read_token()
+    if tok and len(tok) > 6:
+        text = text.replace(tok, "[TOKEN-HIDDEN]")
+    return re.sub(r"\b(ghp_|gho_|ghu_|ghs_|ghr_|github_pat_)[A-Za-z0-9_]{20,}", "[TOKEN-HIDDEN]", text)
+
+
+def format_result(code, out, err):
+    out = scrub(clip(out or ""))
+    err = scrub(clip(err or ""))
+    return f"[EXIT_CODE]\n{code}\n[STDOUT]\n{out.rstrip()}\n[STDERR]\n{err.rstrip()}\n"
+
+
+def error_result(message, code=2):
+    return format_result(code, "", message)
+
+
+# ----------------------------------------------------------------------------
+#  Running a process (with timeout + kill)
+# ----------------------------------------------------------------------------
+def run_process(argv, cwd, env, timeout_s, stdin_text=None):
+    """Runs argv, returns the formatted [EXIT_CODE]/[STDOUT]/[STDERR] text."""
+    try:
+        proc = subprocess.Popen(
+            argv, cwd=cwd, env=env,
+            stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, errors="replace",
+            start_new_session=True,           # own process group -> can kill children too
+        )
+    except FileNotFoundError:
+        return error_result(f"command not found: {argv[0]}. Install it with: apk add {argv[0]}", 127)
+    except OSError as exc:
+        return error_result(f"could not start {argv[0]}: {exc}", 126)
+
+    _current["proc"] = proc
+    timed_out = False
+    try:
+        out, err = proc.communicate(input=stdin_text, timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        kill_group(proc)
+        out, err = proc.communicate()
+    finally:
+        _current["proc"] = None
+
+    code = proc.returncode
+    if timed_out:
+        code = 124
+        err = (err or "") + f"\n[bridge] timed out after {timeout_s}s and was killed."
+    elif code is not None and code < 0:
+        err = (err or "") + f"\n[bridge] process ended by signal {-code}."
+    return format_result(code, out, err)
+
+
+def kill_group(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+# ----------------------------------------------------------------------------
+#  The commands
+# ----------------------------------------------------------------------------
+def looks_like_file(arg, extensions):
+    """A single line whose first word is a script file name (e.g. 'app.py --x')."""
+    if "\n" in arg.strip():
+        return None
+    try:
+        parts = shlex.split(arg.strip())
+    except ValueError:
+        return None
+    if not parts:
+        return None
+    first = parts[0]
+    if first.lower().endswith(extensions) and not re.search(r"[=()\[\]{};]", first):
+        return parts
+    return None
+
+
+def cmd_script(interpreter, extensions, arg, timeout_s, module_hint=False):
+    """/py and /node: run a file in /workspace, or run pasted code."""
+    if not shutil.which(interpreter):
+        return error_result(f"{interpreter} is not installed. Install it with: apk add "
+                            f"{'python3' if interpreter == 'python3' else 'nodejs npm'}", 127)
+    if not arg.strip():
+        return error_result(f"/{'py' if interpreter == 'python3' else 'node'} needs code or a file name.")
+    parts = looks_like_file(arg, extensions)
+    env = base_env()
+    if parts:
+        path = parts[0] if os.path.isabs(parts[0]) else os.path.join(WORKSPACE, parts[0])
+        if not os.path.isfile(path):
+            return error_result(f"file not found: {parts[0]} (looked in {WORKSPACE})", 2)
+        argv = [interpreter] + (["-u"] if interpreter == "python3" else []) + [path] + parts[1:]
+        return run_process(argv, WORKSPACE, env, timeout_s)
+    # Pasted code: feed it through stdin so imports of files in /workspace work.
+    if interpreter == "python3":
+        argv = ["python3", "-u", "-"]
+    else:
+        is_esm = bool(re.search(r"^\s*(import\s.+from\s|import\s*['\"{*]|export\s)", arg, re.M))
+        argv = ["node"] + (["--input-type=module"] if is_esm else []) + ["-"]
+    return run_process(argv, WORKSPACE, env, timeout_s, stdin_text=arg + "\n")
+
+
+def cmd_linux(arg, timeout_s):
+    """/linux: run a shell command (busybox ash) in /workspace."""
+    if not arg.strip():
+        return error_result("/linux needs a shell command, for example: /linux ls -la")
+    return run_process(["/bin/sh", "-c", arg], WORKSPACE, base_env(), timeout_s)
+
+
+def cmd_github(arg, timeout_s):
+    """/github: git or gh, run directly (no shell), inside /workspace."""
+    if not arg.strip():
+        return error_result("/github needs a git or gh command, for example: /github git status")
+    try:
+        parts = shlex.split(arg.strip())
+    except ValueError as exc:
+        return error_result(f"could not read the command (check your quotes): {exc}")
+    if parts[0] in GIT_SUBCOMMANDS:
+        parts = ["git"] + parts
+    if parts[0] not in ("git", "gh"):
+        return error_result("/github only runs git or gh commands (for example: /github git status). "
+                            "Use /linux for anything else.")
+    if parts[0] == "gh" and not shutil.which("gh"):
+        return error_result("gh (GitHub CLI) is not installed. Install it with: apk add github-cli "
+                            "- or use plain git commands.", 127)
+    if parts[0] == "git" and not shutil.which("git"):
+        return error_result("git is not installed. Install it with: apk add git", 127)
+    if parts[0] == "git" and any(p in ("push", "pull", "fetch", "clone") for p in parts[1:3]) and not read_token():
+        # Not fatal (public clones work without a token) - just a helpful note.
+        print("[bridge] note: no GitHub token found; pushing to GitHub will fail "
+              f"(set GITHUB_TOKEN or create {TOKEN_FILE}).")
+    return run_process(parts, WORKSPACE, github_env(), timeout_s)
+
+
+def run_command(cmd, arg, timeout_s):
+    cmd = (cmd or "").lower().strip().lstrip("/")
+    arg = arg or ""
+    if cmd == "py":
+        return cmd_script("python3", (".py",), arg, timeout_s)
+    if cmd == "node":
+        return cmd_script("node", (".js", ".mjs", ".cjs"), arg, timeout_s)
+    if cmd == "linux":
+        return cmd_linux(arg, timeout_s)
+    if cmd == "github":
+        return cmd_github(arg, timeout_s)
+    return error_result(f"unknown command /{cmd}. Valid: /py /node /linux /github", 2)
+
+
+# ----------------------------------------------------------------------------
+#  HTTP server
+# ----------------------------------------------------------------------------
+def tool_versions():
+    info = {}
+    for name, flag in (("python3", "--version"), ("node", "--version"),
+                       ("git", "--version"), ("gh", "--version")):
+        path = shutil.which(name)
+        if not path:
+            info[name] = None
+            continue
+        try:
+            r = subprocess.run([path, flag], capture_output=True, text=True, timeout=10)
+            info[name] = (r.stdout or r.stderr).strip().splitlines()[0]
+        except Exception:                                    # noqa: BLE001
+            info[name] = "installed"
+    return info
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ZSBridge/1.0"
+
+    # -- small utilities --------------------------------------------------
+    def log_message(self, fmt, *args):      # quiet default logging
+        pass
+
+    def _origin_ok(self):
+        origin = self.headers.get("Origin")
+        return origin is None or origin in ALLOWED_ORIGINS
+
+    def _host_ok(self):
+        if HOST not in ("127.0.0.1", "localhost"):
+            return True
+        host = (self.headers.get("Host") or "").split(":")[0]
+        return host in ("127.0.0.1", "localhost", "[::1]")
+
+    def _cors(self):
+        origin = self.headers.get("Origin")
+        if origin in ALLOWED_ORIGINS:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-ZS-Agent")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Private-Network", "true")
+
+    def _send(self, status, body, ctype="text/plain; charset=utf-8"):
+        data = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(status)
+        self._cors()
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    # -- routes -----------------------------------------------------------
+    def do_OPTIONS(self):                    # browser "preflight"
+        if not (self._origin_ok() and self._host_ok()):
+            return self._send(403, "forbidden")
+        self.send_response(204)
+        self._cors()
+        self.end_headers()
+
+    def do_GET(self):
+        if not (self._origin_ok() and self._host_ok()):
+            return self._send(403, "forbidden")
+        if self.path.split("?")[0] == "/health":
+            body = json.dumps({"ok": True, "workspace": WORKSPACE, "tools": tool_versions(),
+                               "github_token": bool(read_token())})
+            return self._send(200, body, "application/json")
+        return self._send(404, "not found")
+
+    def do_POST(self):
+        if not (self._origin_ok() and self._host_ok()):
+            return self._send(403, "forbidden")
+        if self.headers.get("X-ZS-Agent") != "1":
+            return self._send(403, "missing X-ZS-Agent header")
+        path = self.path.split("?")[0]
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            payload = json.loads(self.rfile.read(length) or b"{}")
+        except (ValueError, json.JSONDecodeError):
+            return self._send(400, "bad json")
+
+        if path == "/cancel":
+            proc = _current["proc"]
+            if proc is not None:
+                kill_group(proc)
+                return self._send(200, "cancelled")
+            return self._send(200, "nothing running")
+
+        if path == "/run":
+            cmd = str(payload.get("cmd", ""))
+            arg = str(payload.get("arg", ""))
+            try:
+                timeout_s = max(1, min(int(payload.get("timeout") or DEFAULT_TIMEOUT_S), 3600))
+            except (TypeError, ValueError):
+                timeout_s = DEFAULT_TIMEOUT_S
+            preview = arg.strip().split("\n")[0][:70]
+            print(f"[bridge] /{cmd} {preview}", flush=True)
+            with _run_lock:
+                result = run_command(cmd, arg, timeout_s)
+            first = result.split("\n")[1] if result.startswith("[EXIT_CODE]") else "?"
+            print(f"[bridge]   -> exit {first}", flush=True)
+            return self._send(200, result)
+
+        return self._send(404, "not found")
+
+
+# ----------------------------------------------------------------------------
+#  Start-up
+# ----------------------------------------------------------------------------
+def main():
+    global WORKSPACE, GIT_IDENTITY_FALLBACK
+    try:
+        os.makedirs(WORKSPACE, exist_ok=True)
+    except OSError as exc:
+        fallback = os.path.join(os.path.expanduser("~"), "workspace")
+        print(f"[bridge] cannot create {WORKSPACE} ({exc}); using {fallback} instead.")
+        WORKSPACE = fallback
+        os.makedirs(WORKSPACE, exist_ok=True)
+    ensure_askpass()
+    GIT_IDENTITY_FALLBACK = git_identity_missing()
+
+    try:
+        server = ThreadingHTTPServer((HOST, PORT), Handler)
+    except OSError as exc:
+        print(f"[bridge] cannot listen on {HOST}:{PORT}: {exc}")
+        print("         Is another bridge.py already running? Close it, or change PORT.")
+        sys.exit(1)
+
+    print("=" * 60)
+    print(" DeepSeek Agent bridge is running")
+    print(f"   address   : http://{HOST}:{PORT}   (test: /health)")
+    print(f"   workspace : {WORKSPACE}")
+    for name, ver in tool_versions().items():
+        print(f"   {name:8}  : {ver or 'NOT INSTALLED'}")
+    print(f"   github    : {'token found' if read_token() else 'no token (pushing will fail)'}")
+    print(" Press Ctrl+C to stop.")
+    print("=" * 60, flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n[bridge] stopped.")
+
+
+GIT_IDENTITY_FALLBACK = False
+
+if __name__ == "__main__":
+    main()

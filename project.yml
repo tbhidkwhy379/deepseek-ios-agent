@@ -1,0 +1,46 @@
+# XcodeGen project description. GitHub Actions turns this into an Xcode project.
+# (XcodeGen: https://github.com/yonaskolb/XcodeGen)
+#
+# Flat layout: every file sits in the repository root, so you can upload them
+# all at once from the GitHub website.
+name: DeepSeekAgent
+
+options:
+  bundleIdPrefix: com.deepseekagent
+  deploymentTarget:
+    iOS: "15.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+
+targets:
+  DeepSeekAgent:
+    type: application
+    platform: iOS
+    sources:
+      - path: DeepSeekAgentApp.swift
+      # The agent scripts are bundled as resources; the Swift code reads them at launch.
+      - path: config.js
+        buildPhase: resources
+      - path: parser.js
+        buildPhase: resources
+      - path: deepseek.js
+        buildPhase: resources
+      - path: main.js
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: DeepSeekAgent
+        # Change this if SideStore complains the ID is taken:
+        PRODUCT_BUNDLE_IDENTIFIER: com.deepseekagent.app
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        # Build UNSIGNED: SideStore signs the app on your phone.
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""

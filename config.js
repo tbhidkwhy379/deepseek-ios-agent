@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ============================================================================
+//  config.js  -  SETTINGS, SYSTEM PROMPT and MESSAGES SENT TO DEEPSEEK
+// ----------------------------------------------------------------------------
+//  This is the file you edit most often. Everything is plain text/numbers.
+//  After editing, rebuild the app (push to GitHub -> Actions builds a new IPA).
+//
+//  Derived from ZeroScript-Free v1.9.2 (core/config.js, GPL-3.0).
+// ============================================================================
+// eslint-disable-next-line no-unused-vars
+const ZS = (() => {
+  "use strict";
+
+  // ── 1. SETTINGS YOU MAY WANT TO CHANGE ───────────────────────────────────
+  const CONFIG = {
+    // Where the bridge (bridge.py) is listening. 127.0.0.1 = this same iPhone
+    // (bridge running in the iSH app). If your bridge runs on another machine,
+    // put its address here, e.g. "http://192.168.1.50:8765".
+    // NOTE: the Swift file ALSO contains this address (look for BRIDGE_URL).
+    // Keep both the same.
+    BRIDGE_URL: "http://127.0.0.1:8765",
+
+    // Auto-compaction: after this many tool runs, the agent asks DeepSeek for a
+    // short summary, opens a New Chat and continues there.
+    COMPACT_AFTER_TURNS: 15,
+
+    // Random pause (milliseconds) before every AUTOMATED message the agent sends
+    // (tool results, retries, compaction). 3000-5000 = 3 to 5 seconds.
+    TURN_DELAY_MIN_MS: 3000,
+    TURN_DELAY_MAX_MS: 5000,
+
+    // Default time limit for one command (seconds). The bridge enforces it.
+    COMMAND_TIMEOUT_S: 120,
+
+    // How many characters of one command result are sent back to DeepSeek.
+    // (DeepSeek's own input limit is ~160,000 characters; stay well below.)
+    MAX_RESULT_CHARS: 24000,
+
+    // How many past commands to remember for the carry-over summary
+    // (used as a fallback if DeepSeek cannot write its own summary).
+    LEDGER_SIZE: 12,
+  };
+
+  // The slash commands the agent understands. To add a new one you also need
+  // to handle it in bridge.py (and describe it in the system prompt below).
+  const COMMANDS = ["py", "node", "linux", "github", "compact"];
+
+  // ── 2. SYSTEM PROMPT (sent as the very first message of every session) ────
+  // `carry` (optional) = summary carried over from a previous chat.
+  function buildSystemPrompt(opts = {}) {
+    const carry = (opts.carry || "").trim();
+    const custom = (opts.custom || "").trim();
+    let p = `You are a general-purpose CODING AGENT working inside a Linux (Alpine) workspace at /workspace. A small program (the "agent") reads each of your replies, runs the command you wrote on the user's machine, and sends you the result as the next message. You can therefore build, run, test and fix real software and keep it in git/GitHub.
+
+HOW TO RUN SOMETHING
+Write exactly ONE command block per reply, inside a fenced code block, like this:
+
+\`\`\`
+###ZS###
+/linux ls -la
+###END_ZS###
+\`\`\`
+
+Rules for the block:
+- The first line after ###ZS### is the slash command. Everything after it (the rest of that line AND any further lines) is the command's argument. Multi-line code is allowed.
+- ONE block per reply. Write a short sentence of intent before it if you like, then STOP. Never write anything after ###END_ZS###, never guess the result, never write a second block. Wait for the result message.
+- Always keep the ###ZS### and ###END_ZS### markers on their own lines, inside the code fence.
+- Do not use any built-in tools, code interpreters, DSML/tool-call tags or web search. Only this block format works.
+
+THE COMMANDS
+/py <python code or file.py>      Runs Python 3. Either paste code (it may span many lines) or give a file in /workspace, e.g. "/py app.py --flag".
+/node <node code or file.js>      Runs Node.js. Same idea: code, or a file such as "/node server.js".
+/linux <alpine shell command>     Runs a shell command (busybox/ash) in /workspace. Use it for files, pip, npm, apk, tests, etc. Chaining with && and | works.
+/github <git or gh command>       Runs git (or the GitHub CLI "gh") inside /workspace, for example:
+                                  /github git status
+                                  /github git add -A
+                                  /github git commit -m "Add feature"
+                                  /github git push
+                                  /github gh run list
+/compact <summary>                Starts a FRESH chat that continues the work. Put a concise but complete state summary after the command: the goal, what is done, which files exist in /workspace and what they do, what is failing, and the exact next steps. Files on disk are never lost, only this chat's memory.
+
+Every result comes back in this shape:
+[EXIT_CODE]
+<number, 0 = success>
+[STDOUT]
+<normal output>
+[STDERR]
+<error output>
+
+WORKING STYLE
+- Work in small steps: look first (ls, cat, git status), change, then run/test to verify.
+- Create and edit files with /linux (for example: cat > file <<'EOF' ... EOF) or with /py or /node code that writes the file. Prefer writing complete files over fragile patches.
+- If a command fails, read STDERR, fix the cause, and try again. Do not repeat the identical failing command.
+- Keep /workspace tidy. Commit to git at sensible points when the user wants it.
+- When the task is finished, reply in plain text with NO command block and summarize what you did.
+- The conversation may be restarted with /compact from time to time. Trust the files on disk.
+`;
+    if (custom) p += `\nEXTRA INSTRUCTIONS FROM THE USER\n${custom}\n`;
+    if (carry) {
+      p += `\n==== CARRIED OVER FROM THE PREVIOUS CHAT (all files are still in /workspace) ====\n${carry}\n==== END CARRIED CONTEXT ====\n\nContinue the work from exactly this state. If you need to re-orient, start with one /linux command such as: ls -la && git status 2>/dev/null | head -20\n`;
+    } else {
+      p += `\nReply now with just one short line: "Ready." Then wait for the user's task.`;
+    }
+    return p;
+  }
+
+  // ── 3. MESSAGES SENT BACK TO DEEPSEEK WHEN SOMETHING GOES WRONG ──────────
+  // Each one tells the model exactly what to fix.
+  const FEEDBACK = {
+    parseError: (reason) => {
+      const notes = {
+        malformed:
+          "ERROR: a command block was found but its first line was not a valid command. The first line after ###ZS### must start with one of: /py /node /linux /github /compact. Rewrite it and retry.",
+        unclosed:
+          "ERROR: your command block was cut off - the closing ###END_ZS### marker never appeared, so nothing ran. Rewrite the WHOLE block in one piece (keep it shorter or split the work into smaller steps).",
+        empty:
+          "ERROR: the command was empty. Write the slash command and its argument, for example /linux ls -la.",
+        // Never quote DeepSeek's own tool-call markup here: the model tends to echo it,
+        // which would re-trigger the detector forever. Describe it instead.
+        dsml:
+          "ERROR: you wrote that call in your own internal tool-call markup (invoke/parameter tags). That format cannot be read here, so nothing ran. Never use it. Write one plain block: ###ZS###, then a slash command such as /linux ls -la, then ###END_ZS###, inside a code fence.",
+      };
+      return notes[reason] || notes.malformed;
+    },
+    multiTool: (n) =>
+      `ERROR: you wrote ${n} command blocks in one reply. Write exactly ONE block per reply and wait for its result. Nothing ran. Send only the first command you need.`,
+    unknownCommand: (name) =>
+      `ERROR: unknown command "/${name}". Valid commands: ${COMMANDS.map((c) => "/" + c).join(", ")}.`,
+    bridgeOffline: (detail) =>
+      "ERROR: the local bridge (bridge.py) is unreachable, so the command could not run. " +
+      "This is an environment problem on the user's side, NOT your mistake. " +
+      "Tell the user in one short sentence to start bridge.py (python3 bridge.py in /workspace) and then stop sending commands until they confirm. " +
+      (detail ? `Detail: ${detail}` : ""),
+    truncated:
+      "(System note: your previous reply was cut off by a length limit before you finished. " +
+      "Continue from exactly where you stopped. Do NOT restart and do NOT repeat what you already wrote.)",
+    // Sent when the turn counter reaches COMPACT_AFTER_TURNS.
+    compactRequest:
+      "(System note: this chat is getting long, so it will be restarted in a fresh chat. " +
+      "Reply NOW with ONLY one command block, nothing else:\n\n```\n###ZS###\n/compact <your summary here>\n###END_ZS###\n```\n\n" +
+      "The summary must contain: 1) the overall goal, 2) what is already done, 3) the files in /workspace and what each does, " +
+      "4) anything failing or unfinished, 5) the exact next steps. Be concise but complete. Do not run any other command.)",
+    compactRetry:
+      "ERROR: that was not a /compact block. Reply with ONLY the block: ###ZS###, then /compact followed by your summary, then ###END_ZS### (inside a code fence). Do not run other commands.",
+    compactEmpty:
+      "ERROR: /compact needs a summary after it. Write the summary on the same line and below it, then close with ###END_ZS###.",
+  };
+
+  // ── 4. FORMATTING OF RESULTS (what DeepSeek sees after each command) ─────
+  // Head+tail truncation so neither the start nor the end of a long output is lost.
+  function clip(text, max) {
+    text = String(text == null ? "" : text);
+    if (text.length <= max) return text;
+    const omitted = text.length - max;
+    const head = Math.floor(max * 0.6), tail = max - head;
+    return text.slice(0, head) +
+      `\n[... ${omitted} characters omitted by the agent; use head/tail/grep to see more ...]\n` +
+      text.slice(text.length - tail);
+  }
+
+  // `bridgeText` already contains [EXIT_CODE] / [STDOUT] / [STDERR] from bridge.py.
+  function formatResult(call, bridgeText) {
+    const shown = clip(bridgeText, CONFIG.MAX_RESULT_CHARS);
+    const first = (call.arg || "").split("\n")[0].slice(0, 80);
+    return `Output of '/${call.cmd} ${first}${(call.arg || "").includes("\n") || first.length >= 80 ? " ..." : ""}':\n${shown}`;
+  }
+
+  return { CONFIG, COMMANDS, FEEDBACK, buildSystemPrompt, formatResult, clip };
+})();
