@@ -21,11 +21,16 @@
 //  The agent scripts are added only after a real chat.deepseek.com page has
 //  loaded, so they never change DeepSeek's security-check page.
 //
+//  Crash report: if the app crashes, it saves the reason (the signal, any
+//  uncaught exception, and the last log messages) to a file. On the next
+//  launch, the app shows that reason in a card on the screen.
+//
 //  Things you may want to edit are in the "SETTINGS" block right below.
 // =============================================================================
 import SwiftUI
 import WebKit
 import UIKit
+import Darwin
 
 // ----------------------------------------------------------------------------
 //  SETTINGS
@@ -58,10 +63,130 @@ func safariUserAgent() -> String {
 }
 
 // ----------------------------------------------------------------------------
+//  Crash report: if the app crashes, it writes the reason to a file. On the
+//  next launch, the app shows that reason on the screen.
+// ----------------------------------------------------------------------------
+private let crashLogPath: String = {
+    let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        ?? URL(fileURLWithPath: NSTemporaryDirectory())
+    return dir.appendingPathComponent("last_crash.txt").path
+}()
+
+private let stderrLogPath: String = {
+    let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        ?? URL(fileURLWithPath: NSTemporaryDirectory())
+    return dir.appendingPathComponent("last_stderr.log").path
+}()
+
+/// C copy of the crash file path, so the signal handler can use it safely.
+private let crashPathC: UnsafeMutablePointer<CChar>? = strdup(crashLogPath)
+
+/// Signal handler. It runs during the crash, so it uses only simple C calls.
+private func zsCrashSignalHandler(_ sig: Int32, _ info: UnsafeMutablePointer<siginfo_t>?, _ context: UnsafeMutableRawPointer?) {
+    if let path = crashPathC {
+        let fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
+        if fd >= 0 {
+            let reason: UnsafePointer<CChar>
+            switch sig {
+            case SIGABRT: reason = "Crash: SIGABRT (abort or fatal error)"
+            case SIGSEGV: reason = "Crash: SIGSEGV (bad memory access)"
+            case SIGBUS:  reason = "Crash: SIGBUS (bus error)"
+            case SIGILL:  reason = "Crash: SIGILL (illegal instruction)"
+            case SIGFPE:  reason = "Crash: SIGFPE (math error)"
+            case SIGTRAP: reason = "Crash: SIGTRAP (trap or Swift runtime error)"
+            default:      reason = "Crash: unknown signal"
+            }
+            _ = write(fd, reason, strlen(reason))
+            var line = [CChar](repeating: 0, count: 64)
+            let n = snprintf(&line, line.count, " (signal %d, code %d)\n", sig, info?.pointee.si_code ?? 0)
+            if n > 0 { _ = write(fd, line, Int(min(n, Int32(line.count - 1)))) }
+            close(fd)
+        }
+    }
+    // Let the app end in the normal way after we saved the reason.
+    signal(sig, SIG_DFL)
+    raise(sig)
+}
+
+/// Uncaught Objective-C exception handler (for example, from UIKit or WebKit).
+private func zsCrashExceptionHandler(_ exception: NSException) {
+    var text = "Crash: \(exception.name.rawValue)\n"
+    if let reason = exception.reason, !reason.isEmpty { text += "Reason: \(reason)\n" }
+    let frames = exception.callStackSymbols.prefix(10).joined(separator: "\n")
+    if !frames.isEmpty { text += "Stack:\n\(frames)\n" }
+    try? text.write(toFile: crashLogPath, atomically: true, encoding: .utf8)
+}
+
+enum CrashReporter {
+    private static var pendingReport: String?
+
+    /// Call once at launch, before any screen is shown.
+    static func install() {
+        // Read the report from the previous run first: the new log files start now.
+        var parts: [String] = []
+        if let crash = readText(crashLogPath) { parts.append(crash) }
+        let messages = tail(readText(stderrLogPath), 900)
+        if !messages.isEmpty {
+            parts.append("Last messages (system logs may be included):\n" + messages)
+        }
+        if !parts.isEmpty { pendingReport = parts.joined(separator: "\n\n") }
+        try? FileManager.default.removeItem(atPath: crashLogPath)
+
+        // Make the C path string before a crash can happen.
+        _ = crashPathC
+
+        NSSetUncaughtExceptionHandler(zsCrashExceptionHandler)
+        for sig in [SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP] {
+            var action = sigaction()
+            action.__sigaction_u.__sa_sigaction = zsCrashSignalHandler
+            action.sa_flags = SA_SIGINFO
+            sigemptyset(&action.sa_mask)
+            sigaction(sig, &action, nil)
+        }
+
+        // Keep the last log messages of this run. A Swift fatal error prints its
+        // message here just before the crash.
+        _ = stderrLogPath.withCString { freopen($0, "w", stderr) }
+        _ = setvbuf(stderr, nil, _IONBF, 0)
+    }
+
+    /// The crash report from the previous run, if any. Can be read once.
+    static func takeReport() -> String? {
+        let report = pendingReport
+        pendingReport = nil
+        return report
+    }
+
+    /// User closed the report: delete the old files so they are not shown again.
+    static func clear() {
+        try? FileManager.default.removeItem(atPath: crashLogPath)
+        if let handle = FileHandle(forWritingAtPath: stderrLogPath) {
+            try? handle.truncate(atOffset: 0)
+            try? handle.close()
+        }
+    }
+
+    private static func readText(_ path: String) -> String? {
+        guard let data = FileManager.default.contents(atPath: path),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+    }
+
+    private static func tail(_ text: String?, _ limit: Int) -> String {
+        guard let text = text else { return "" }
+        return text.count <= limit ? text : String(text.suffix(limit))
+    }
+}
+
+// ----------------------------------------------------------------------------
 //  App entry point
 // ----------------------------------------------------------------------------
 @main
 struct DeepSeekAgentApp: App {
+    init() {
+        CrashReporter.install()
+    }
+
     var body: some Scene {
         WindowGroup {
             AgentScreen()
@@ -401,6 +526,7 @@ final class AgentController: NSObject, ObservableObject, WKNavigationDelegate, W
 // ----------------------------------------------------------------------------
 struct AgentScreen: View {
     @StateObject private var controller = AgentController()
+    @State private var crashReport: String?
 
     private let bg = Color(red: 0.07, green: 0.09, blue: 0.14)
     private let card = Color(red: 0.11, green: 0.14, blue: 0.20)
@@ -425,7 +551,47 @@ struct AgentScreen: View {
             case .stuck(let title, let message):
                 problemCard(title: title, message: message, primary: "Reload")
             }
+            if let report = crashReport {
+                crashCard(report)
+            }
         }
+        .onAppear {
+            if crashReport == nil {
+                crashReport = CrashReporter.takeReport()
+            }
+        }
+    }
+
+    private func crashCard(_ report: String) -> some View {
+        VStack(spacing: 14) {
+            Text("DeepSeek Agent")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.white.opacity(0.6))
+            Text("The app closed last time")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundColor(.white)
+                .multilineTextAlignment(.center)
+            Text("This is what it reported:")
+                .font(.system(size: 14))
+                .foregroundColor(.white.opacity(0.8))
+            ScrollView {
+                Text(report)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.9))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .frame(maxHeight: 260)
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.35)))
+            actionButton("Close", primary: true) {
+                CrashReporter.clear()
+                crashReport = nil
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(bg)
     }
 
     private var loadingCard: some View {
