@@ -84,7 +84,7 @@
     maxResultChars: CFG.MAX_RESULT_CHARS,
     customInstructions: "",
   };
-  const SET = { ...SET_DEFAULTS, ...lsGet(LS_SETTINGS, {}) };
+  const SET = sanitizeSettings({ ...SET_DEFAULTS, ...lsGet(LS_SETTINGS, {}) });
   function sanitizeSettings(s) {
     const num = (v, min, max, d) => {
       const n = Number(v);
@@ -163,10 +163,11 @@
       #zs-box[hidden]{display:none}
       #zs-status{font-weight:600;margin-bottom:2px;word-break:break-word}
       #zs-count{opacity:.7;font-size:12px;margin-bottom:8px}
-      #zs-btns{display:flex;gap:6px;flex-wrap:wrap}
-      #zs-btns button{flex:1 1 auto;background:#3a3a3c;color:#fff;border:0;border-radius:9px;padding:8px 10px;font:600 13px -apple-system,system-ui,sans-serif}
-      #zs-btns button.zs-go{background:#0a84ff} #zs-btns button.zs-stop{background:#ff453a}
-      #zs-btns button:disabled{opacity:.35}
+      #zs-btns,#zs-set-actions{display:flex;gap:6px;flex-wrap:wrap}
+      #zs-btns button,#zs-set-actions button{flex:1 1 auto;background:#3a3a3c;color:#fff;border:0;border-radius:9px;padding:8px 10px;font:600 13px -apple-system,system-ui,sans-serif}
+      #zs-btns button.zs-go,#zs-set-actions button.zs-go{background:#0a84ff}
+      #zs-btns button.zs-stop{background:#ff453a}
+      #zs-btns button:disabled,#zs-set-actions button:disabled{opacity:.35}
       #zs-set-btn{flex:0 0 auto;min-width:38px}
       #zs-settings{margin-top:8px;padding-top:8px;border-top:1px solid #ffffff26;display:flex;flex-direction:column;gap:6px}
       #zs-settings[hidden]{display:none}
@@ -210,7 +211,7 @@
               <label>Pause max (s)<input type="number" id="zs-set-dmax" min="0" max="120" step="0.5"></label>
             </div>
             <label>Extra instructions (optional)<textarea id="zs-set-custom" rows="3" placeholder="Extra rules for the agent"></textarea></label>
-            <div id="zs-btns">
+            <div id="zs-set-actions">
               <button id="zs-set-save" class="zs-go">Save</button>
               <button id="zs-set-reset">Reset</button>
             </div>
@@ -250,6 +251,7 @@
         saveSettings();
         if (!SET.enabled) disableAgent();
         refresh();
+        syncSession();
         toast(SET.enabled ? "Agent turned on." : "Agent turned off.");
       });
       root.querySelector("#zs-set-save").addEventListener("click", () => {
@@ -853,7 +855,7 @@
       A.running = false; A.stop = false; A.stopping = false;
       A.compactPending = false;
       P.setInputLock(false);                 // always unlock the input box
-      setStatus(A.started ? "Ready - type your task" : "Idle");
+      setStatus(!SET.enabled ? "Idle - agent off" : (A.started ? "Ready - type your task" : "Idle"));
       diag("loop.end");
     }
   }
@@ -953,7 +955,7 @@
         }
       }
       if (A.started && key) rememberStartedKey();
-      if (!busy) setStatus(A.started ? "Ready - type your task" : (SET.enabled ? "Idle - tap Start" : "Idle - agent off"));
+      if (!busy) setStatus(!SET.enabled ? "Idle - agent off" : (A.started ? "Ready - type your task" : "Idle - tap Start"));
     } catch {}
   }
 
