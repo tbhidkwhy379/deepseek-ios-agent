@@ -81,25 +81,29 @@ private let stderrLogPath: String = {
 /// C copy of the crash file path, so the signal handler can use it safely.
 private let crashPathC: UnsafeMutablePointer<CChar>? = strdup(crashLogPath)
 
+/// Writes a fixed text without building a new String (safe during a crash).
+private func zsWriteStatic(_ fd: Int32, _ text: StaticString) {
+    text.withUTF8Buffer { buffer in
+        if let base = buffer.baseAddress {
+            _ = write(fd, base, buffer.count)
+        }
+    }
+}
+
 /// Signal handler. It runs during the crash, so it uses only simple C calls.
 private func zsCrashSignalHandler(_ sig: Int32, _ info: UnsafeMutablePointer<siginfo_t>?, _ context: UnsafeMutableRawPointer?) {
     if let path = crashPathC {
         let fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
         if fd >= 0 {
-            let reason: UnsafePointer<CChar>
             switch sig {
-            case SIGABRT: reason = "Crash: SIGABRT (abort or fatal error)"
-            case SIGSEGV: reason = "Crash: SIGSEGV (bad memory access)"
-            case SIGBUS:  reason = "Crash: SIGBUS (bus error)"
-            case SIGILL:  reason = "Crash: SIGILL (illegal instruction)"
-            case SIGFPE:  reason = "Crash: SIGFPE (math error)"
-            case SIGTRAP: reason = "Crash: SIGTRAP (trap or Swift runtime error)"
-            default:      reason = "Crash: unknown signal"
+            case SIGABRT: zsWriteStatic(fd, "Crash: SIGABRT (abort or fatal error, signal 6)\n")
+            case SIGSEGV: zsWriteStatic(fd, "Crash: SIGSEGV (bad memory access, signal 11)\n")
+            case SIGBUS:  zsWriteStatic(fd, "Crash: SIGBUS (bus error, signal 10)\n")
+            case SIGILL:  zsWriteStatic(fd, "Crash: SIGILL (illegal instruction, signal 4)\n")
+            case SIGFPE:  zsWriteStatic(fd, "Crash: SIGFPE (math error, signal 8)\n")
+            case SIGTRAP: zsWriteStatic(fd, "Crash: SIGTRAP (trap or Swift runtime error, signal 5)\n")
+            default:      zsWriteStatic(fd, "Crash: unknown signal\n")
             }
-            _ = write(fd, reason, strlen(reason))
-            var line = [CChar](repeating: 0, count: 64)
-            let n = snprintf(&line, line.count, " (signal %d, code %d)\n", sig, info?.pointee.si_code ?? 0)
-            if n > 0 { _ = write(fd, line, Int(min(n, Int32(line.count - 1)))) }
             close(fd)
         }
     }
