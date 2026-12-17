@@ -10,10 +10,16 @@
 //
 //  The app never shows a silent white screen:
 //   - While the page loads, it shows a dark "Loading" card.
+//   - chat.deepseek.com uses an AWS WAF security check (a blank page that
+//     reloads itself after a few seconds). The app shows a "Checking your
+//     browser" card for it and retries if the check gets stuck.
 //   - If loading fails, it shows the error and a Retry button.
 //   - If WebKit draws a blank page (known iOS 26 problem), it reloads by itself.
 //   - If the web process is killed by iOS, it reloads by itself.
-//   - If the page is still blank after 2 reloads, it shows a Reload button.
+//   - If the page is still blank, it shows a Reload button.
+//
+//  The agent scripts are added only after a real chat.deepseek.com page has
+//  loaded, so they never change DeepSeek's security-check page.
 //
 //  Things you may want to edit are in the "SETTINGS" block right below.
 // =============================================================================
@@ -38,8 +44,18 @@ let ALLOWED_PATHS: Set<String> = ["/run", "/cancel", "/health"]
 /// The agent scripts, injected in THIS order (each is a file in the app bundle).
 let SCRIPT_FILES = ["config", "parser", "deepseek", "main"]
 
-/// Makes DeepSeek see a normal iPhone Safari instead of a bare "embedded web view".
-let USER_AGENT = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+/// Private JavaScript world for the agent scripts. The page's own JavaScript
+/// cannot see them, and they cannot see the page's variables.
+let AGENT_WORLD_NAME = "deepseek-agent"
+
+/// A normal iPhone Safari user agent, with the real iOS version. Some site
+/// checks (and DeepSeek's AWS WAF check) look at this string.
+func safariUserAgent() -> String {
+    let version = UIDevice.current.systemVersion                       // for example "26.5"
+    let underscored = version.replacingOccurrences(of: ".", with: "_") // "26_5"
+    let major = version.split(separator: ".").first.map(String.init) ?? "18"
+    return "Mozilla/5.0 (iPhone; CPU iPhone OS \(underscored) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(major).0 Mobile/15E148 Safari/604.1"
+}
 
 // ----------------------------------------------------------------------------
 //  App entry point
@@ -100,24 +116,45 @@ final class BridgeHandler: NSObject, WKScriptMessageHandlerWithReply {
 //  What the screen is doing right now
 // ----------------------------------------------------------------------------
 enum LoadPhase: Equatable {
-    case loading              // show the dark loading card
-    case ready                // page is drawn; show the web page only
-    case slow                 // still loading after 25 s: show a small hint card
-    case failed(String)       // page could not load: show the error + Retry
-    case blank                // page is still blank after reloads: show Reload
+    case loading                    // dark "Loading chat.deepseek.com…" card
+    case checking                   // DeepSeek's security check is running
+    case ready                      // real page is visible
+    case slow                       // still loading after 25 s: bottom hint card
+    case failed(String)             // page could not load: error + Retry button
+    case stuck(title: String, message: String)   // blank / stuck: Reload button
 }
 
 // ----------------------------------------------------------------------------
-//  Watches the web view: loading state, errors, dead web process, blank page.
+//  Watches the web view: loading state, errors, security check, dead web
+//  process, blank page. Also adds the agent scripts after a real page loads.
 // ----------------------------------------------------------------------------
-final class AgentController: NSObject, ObservableObject, WKNavigationDelegate {
+final class AgentController: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
     @Published var phase: LoadPhase = .loading
 
     weak var webView: WKWebView?
     private var slowTimer: DispatchWorkItem?
-    private var blankCheckWork: DispatchWorkItem?
-    private var autoReloads = 0
+    private var wafTimer: DispatchWorkItem?
+    private var blankWork: DispatchWorkItem?
+    private var wafChallenge = false      // current page is DeepSeek's WAF check
+    private var wafReloads = 0            // automatic retries of the WAF check
+    private var autoReloads = 0           // automatic reloads of a blank page
+    private var blankChecks = 0           // extra looks before a blank reload
     private let maxAutoReloads = 2
+
+    /// All four agent scripts joined into one function wrapper. Built once.
+    private static let agentSource: String = {
+        var source = "(function(){\n"
+        for name in SCRIPT_FILES {
+            if let fileURL = Bundle.main.url(forResource: name, withExtension: "js"),
+               let text = try? String(contentsOf: fileURL, encoding: .utf8) {
+                source += "\n;\n" + text
+            } else {
+                source += "\nconsole.error('DeepSeek Agent: missing \(name).js in the app bundle');\n"
+            }
+        }
+        source += "\n})();\n"
+        return source
+    }()
 
     func attach(_ view: WKWebView) {
         webView = view
@@ -127,6 +164,8 @@ final class AgentController: NSObject, ObservableObject, WKNavigationDelegate {
     func beginLoading() {
         armSlowTimer()
     }
+
+    // MARK: Timers and actions
 
     private func armSlowTimer() {
         slowTimer?.cancel()
@@ -138,28 +177,45 @@ final class AgentController: NSObject, ObservableObject, WKNavigationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: work)
     }
 
+    /// DeepSeek's security check should reload the page in a few seconds. If it
+    /// does not, try again; after the retries, show a Reload card.
+    private func armWAFTimer() {
+        wafTimer?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.phase == .checking, self.wafChallenge else { return }
+            if self.wafReloads < self.maxAutoReloads {
+                self.wafReloads += 1
+                self.loadStart()
+            } else {
+                self.phase = .stuck(title: "Security check did not finish",
+                                    message: "DeepSeek's security check is stuck. Tap Reload to try again. If it still fails, open DeepSeek in Safari to check your connection.")
+            }
+        }
+        wafTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: work)
+    }
+
     private func cancelTimers() {
         slowTimer?.cancel()
-        blankCheckWork?.cancel()
+        wafTimer?.cancel()
+        blankWork?.cancel()
     }
 
-    /// User tapped "Retry": go back to the start page.
+    /// User tapped "Retry" or "Reload": start again from the start page.
     func retry() {
+        wafReloads = 0
+        autoReloads = 0
+        blankChecks = 0
+        loadStart()
+    }
+
+    private func loadStart() {
         guard let view = webView else { return }
         cancelTimers()
-        autoReloads = 0
-        phase = .loading
+        wafChallenge = false
+        if phase != .loading { phase = .loading }
         armSlowTimer()
         view.load(URLRequest(url: START_URL))
-    }
-
-    /// User tapped "Reload": a fresh navigation clears a blank page.
-    func reloadNow() {
-        guard let view = webView else { return }
-        cancelTimers()
-        phase = .loading
-        armSlowTimer()
-        view.reload()
     }
 
     func openInSafari() {
@@ -168,21 +224,50 @@ final class AgentController: NSObject, ObservableObject, WKNavigationDelegate {
 
     // MARK: WKNavigationDelegate
 
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        if phase != .loading {
-            phase = .loading
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if navigationResponse.isForMainFrame, let http = navigationResponse.response as? HTTPURLResponse {
+            let action = (http.value(forHTTPHeaderField: "x-amzn-waf-action") ?? "").lowercased()
+            if action == "challenge" {
+                // AWS WAF security check: the answer is a blank page that solves
+                // the check in JavaScript and then reloads itself. Show our card
+                // instead of the blank page. A "captcha" answer shows a puzzle
+                // that the user must see, so it is not covered.
+                wafChallenge = true
+                slowTimer?.cancel()
+                blankWork?.cancel()
+                if phase != .checking { phase = .checking }
+                armWAFTimer()
+            } else {
+                if wafChallenge { wafReloads = 0 }
+                wafChallenge = false
+                wafTimer?.cancel()
+            }
         }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        cancelTimers()
+        wafChallenge = false
+        blankChecks = 0
+        if phase != .loading { phase = .loading }
         armSlowTimer()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         slowTimer?.cancel()
-        if phase != .ready {
-            phase = .ready
+        if wafChallenge {
+            // The security check page finished loading. Keep the card; the page
+            // will reload by itself when the check is done.
+            if phase != .checking { phase = .checking }
+            armWAFTimer()
+            return
         }
+        if phase != .ready { phase = .ready }
+        injectAgent(into: webView)
         // Known iOS 26 problem: a freshly loaded WKWebView can stay blank until
-        // it is loaded again. Look at the picture a moment later and reload if
-        // nothing was drawn.
+        // it is loaded again. Look at the picture a moment later.
         scheduleBlankCheck(for: webView)
     }
 
@@ -197,48 +282,95 @@ final class AgentController: NSObject, ObservableObject, WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         // iOS killed the web process (low memory). Show the loading card and reload.
         cancelTimers()
-        phase = .loading
+        wafChallenge = false
+        if phase != .loading { phase = .loading }
         armSlowTimer()
         webView.reload()
+    }
+
+    // target="_blank" links and window.open(): open them in this same web view.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+            webView.load(URLRequest(url: url))
+        }
+        return nil
     }
 
     private func handleFailure(_ error: Error) {
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
         if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return }   // frame load interrupted
-        slowTimer?.cancel()
+        cancelTimers()
+        wafChallenge = false
         phase = .failed(error.localizedDescription)
     }
 
-    private func scheduleBlankCheck(for webView: WKWebView) {
-        blankCheckWork?.cancel()
+    // MARK: Agent scripts
+
+    /// Add the agent scripts to a real chat.deepseek.com page. This runs after the
+    /// page has loaded, never on DeepSeek's security-check page.
+    private func injectAgent(into view: WKWebView) {
+        guard let host = view.url?.host, host == "deepseek.com" || host.hasSuffix(".deepseek.com") else { return }
+        let world = WKContentWorld.world(name: AGENT_WORLD_NAME)
+        view.evaluateJavaScript(AgentController.agentSource, in: nil, in: world) { _, error in
+            if let error = error {
+                print("DeepSeek Agent: script injection failed: \(error)")
+            }
+        }
+    }
+
+    // MARK: Blank page check
+
+    private func scheduleBlankCheck(for webView: WKWebView, delay: Double = 3.0) {
+        blankWork?.cancel()
         let work = DispatchWorkItem { [weak self, weak webView] in
             guard let self = self, let view = webView, self.phase == .ready else { return }
             self.checkIfBlank(view)
         }
-        blankCheckWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: work)
+        blankWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func checkIfBlank(_ view: WKWebView) {
         guard view.window != nil, view.bounds.width > 0, view.bounds.height > 0 else { return }
         let options = WKSnapshotConfiguration()
         options.rect = view.bounds
-        view.takeSnapshot(with: options) { [weak self, weak view] image, error in
+        view.takeSnapshot(with: options) { [weak self, weak view] image, _ in
             DispatchQueue.main.async {
-                guard let self = self, let view = view, error == nil, let image = image else { return }
+                guard let self = self, let view = view, let image = image else { return }
                 guard self.phase == .ready else { return }
-                guard AgentController.isBlank(image) else {
+                if !AgentController.isBlank(image) {
+                    // A normal picture: the page is fine.
                     self.autoReloads = 0
+                    self.blankChecks = 0
                     return
                 }
-                if self.autoReloads < self.maxAutoReloads {
-                    self.autoReloads += 1
-                    self.phase = .loading
-                    self.armSlowTimer()
-                    view.reload()
-                } else {
-                    self.phase = .blank
+                // The picture is one flat colour. Ask the page if it has any text yet.
+                view.evaluateJavaScript("(document.body && document.body.innerText || '').trim().length") { result, _ in
+                    DispatchQueue.main.async {
+                        guard let self = self, self.phase == .ready else { return }
+                        let textLength = (result as? NSNumber)?.intValue ?? -1
+                        if textLength == 0 && self.blankChecks < 2 {
+                            // Empty page that may still be starting (a slow phone or
+                            // a slow network). Look again in a moment; do not reload yet.
+                            self.blankChecks += 1
+                            self.scheduleBlankCheck(for: view, delay: 2.5)
+                            return
+                        }
+                        // Text exists but is not painted (WebKit freeze), or the page
+                        // is still empty: a fresh load usually fixes it.
+                        if self.autoReloads < self.maxAutoReloads {
+                            self.autoReloads += 1
+                            self.blankChecks = 0
+                            if self.phase != .loading { self.phase = .loading }
+                            self.armSlowTimer()
+                            view.reload()
+                        } else {
+                            self.phase = .stuck(title: "The page stayed blank",
+                                                message: "WebKit did not draw the page. Tap Reload to try again. If it stays blank, open DeepSeek in Safari to check that the app is not the cause.")
+                        }
+                    }
                 }
             }
         }
@@ -282,25 +414,22 @@ struct AgentScreen: View {
                 EmptyView()
             case .loading:
                 loadingCard
+            case .checking:
+                checkingCard
             case .slow:
                 slowCard
             case .failed(let message):
                 problemCard(title: "Could not open DeepSeek",
                             message: message,
                             primary: "Retry")
-            case .blank:
-                problemCard(title: "The page stayed blank",
-                            message: "WebKit did not draw the page. Tap Reload to try again. If it stays blank, open DeepSeek in Safari to check that the app is not the cause.",
-                            primary: "Reload")
+            case .stuck(let title, let message):
+                problemCard(title: title, message: message, primary: "Reload")
             }
         }
     }
 
     private var loadingCard: some View {
-        VStack(spacing: 14) {
-            Text("DeepSeek Agent")
-                .font(.system(size: 22, weight: .bold))
-                .foregroundColor(.white)
+        cardFrame {
             ProgressView()
                 .progressViewStyle(.circular)
                 .tint(.white)
@@ -308,6 +437,32 @@ struct AgentScreen: View {
             Text("Loading chat.deepseek.com…")
                 .font(.system(size: 15))
                 .foregroundColor(.white.opacity(0.75))
+        }
+    }
+
+    private var checkingCard: some View {
+        cardFrame {
+            ProgressView()
+                .progressViewStyle(.circular)
+                .tint(.white)
+                .scaleEffect(1.3)
+            Text("Checking your browser with DeepSeek…")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(.white)
+                .multilineTextAlignment(.center)
+            Text("This is DeepSeek's security check. It takes a few seconds.")
+                .font(.system(size: 13))
+                .foregroundColor(.white.opacity(0.6))
+                .multilineTextAlignment(.center)
+        }
+    }
+
+    private func cardFrame<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 14) {
+            Text("DeepSeek Agent")
+                .font(.system(size: 22, weight: .bold))
+                .foregroundColor(.white)
+            content()
         }
         .padding(28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -329,7 +484,7 @@ struct AgentScreen: View {
                     .foregroundColor(.white.opacity(0.8))
                     .multilineTextAlignment(.center)
                 HStack(spacing: 10) {
-                    actionButton("Reload", primary: false) { controller.reloadNow() }
+                    actionButton("Reload", primary: false) { controller.retry() }
                     actionButton("Open in Safari", primary: false) { controller.openInSafari() }
                 }
             }
@@ -385,38 +540,23 @@ struct AgentWebView: UIViewRepresentable {
     let controller: AgentController
 
     func makeUIView(context: Context) -> WKWebView {
-        // A private "world" for our scripts: the DeepSeek page's own JavaScript
-        // cannot see them or call the bridge.
-        let world = WKContentWorld.world(name: "deepseek-agent")
+        // A private world for our scripts: the DeepSeek page's own JavaScript
+        // cannot see them or call the bridge. The scripts are added later, in
+        // controller.injectAgent(), after a real page has loaded.
+        let world = WKContentWorld.world(name: AGENT_WORLD_NAME)
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore.default()   // keeps you logged in
         config.allowsInlineMediaPlayback = true
-
-        let userContent = config.userContentController
-        userContent.addScriptMessageHandler(BridgeHandler(), contentWorld: world, name: "zsBridge")
-
-        // Join the four script files into one script and inject it into the page.
-        var source = ""
-        for name in SCRIPT_FILES {
-            if let fileURL = Bundle.main.url(forResource: name, withExtension: "js"),
-               let text = try? String(contentsOf: fileURL, encoding: .utf8) {
-                source += "\n;\n" + text
-            } else {
-                source += "\nconsole.error('DeepSeek Agent: missing \(name).js in the app bundle');\n"
-            }
-        }
-        userContent.addUserScript(WKUserScript(source: source,
-                                               injectionTime: .atDocumentEnd,
-                                               forMainFrameOnly: true,
-                                               in: world))
+        config.userContentController.addScriptMessageHandler(BridgeHandler(), contentWorld: world, name: "zsBridge")
 
         let webView = WKWebView(frame: .zero, configuration: config)
-        webView.customUserAgent = USER_AGENT
+        webView.customUserAgent = safariUserAgent()
         webView.backgroundColor = UIColor(red: 0.07, green: 0.09, blue: 0.14, alpha: 1.0)
         webView.isOpaque = true
         webView.allowsBackForwardNavigationGestures = true
         webView.navigationDelegate = controller
+        webView.uiDelegate = controller
         if #available(iOS 16.4, *) { webView.isInspectable = true }   // Safari Web Inspector from a Mac
         controller.attach(webView)
         controller.beginLoading()
