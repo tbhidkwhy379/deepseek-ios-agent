@@ -8,6 +8,14 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, for example 1.0 (leave empty to build only)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -55,3 +63,26 @@ jobs:
           name: DeepSeekAgent-ipa
           path: DeepSeekAgent.ipa
           if-no-files-found: error
+
+      - name: Publish release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.version != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          case "$VERSION" in
+            ""|*[!0-9.]*) echo "Version must look like 1.0"; exit 1 ;;
+          esac
+          TAG="v$VERSION"
+          IPA="DeepSeekAgent-$VERSION.ipa"
+          SOURCE="deepseek-ios-agent-$VERSION-source.zip"
+          cp DeepSeekAgent.ipa "$IPA"
+          git archive --format=zip --prefix="deepseek-ios-agent-$VERSION/" -o "$SOURCE" HEAD
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA" "$SOURCE" --clobber
+          else
+            gh release create "$TAG" "$IPA" "$SOURCE" \
+              --target "$GITHUB_SHA" --title "Version $VERSION" --latest \
+              --notes "Version $VERSION. Unsigned IPA for SideStore and full source code."
+          fi
