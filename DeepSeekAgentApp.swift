@@ -53,13 +53,30 @@ let SCRIPT_FILES = ["config", "parser", "deepseek", "main"]
 /// cannot see them, and they cannot see the page's variables.
 let AGENT_WORLD_NAME = "deepseek-agent"
 
-/// A normal iPhone Safari user agent, with the real iOS version. Some site
-/// checks (and DeepSeek's AWS WAF check) look at this string.
+/// A normal iPhone Safari user agent. Some site checks (and DeepSeek's AWS
+/// WAF check) look at this string.
+///
+/// Since iOS 26, Safari no longer puts the real iOS version in the string.
+/// It puts a fixed value ("18_7") there, and the real version goes in
+/// "Version/". For example, Safari on iOS 27.2 sends:
+///   Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1
+/// WebKit keeps that fixed value (Quirks.cpp, frozenVersion) and says it will
+/// not change again. So on iOS 26 and newer the app sends the same parts.
 func safariUserAgent() -> String {
-    let version = UIDevice.current.systemVersion                       // for example "26.5"
-    let underscored = version.replacingOccurrences(of: ".", with: "_") // "26_5"
-    let major = version.split(separator: ".").first.map(String.init) ?? "18"
-    return "Mozilla/5.0 (iPhone; CPU iPhone OS \(underscored) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(major).0 Mobile/15E148 Safari/604.1"
+    let version = UIDevice.current.systemVersion                       // for example "27.2"
+    let parts = version.split(separator: ".").map(String.init)
+    let major = parts.first ?? "18"
+    let minor = parts.count > 1 ? parts[1] : "0"
+    let osToken: String
+    let safariVersion: String
+    if let majorNumber = Int(major), majorNumber >= 26 {
+        osToken = "18_7"
+        safariVersion = "\(major).\(minor)"
+    } else {
+        osToken = version.replacingOccurrences(of: ".", with: "_")
+        safariVersion = "\(major).0"
+    }
+    return "Mozilla/5.0 (iPhone; CPU iPhone OS \(osToken) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(safariVersion) Mobile/15E148 Safari/604.1"
 }
 
 // ----------------------------------------------------------------------------
@@ -465,9 +482,11 @@ final class AgentController: NSObject, ObservableObject, WKNavigationDelegate, W
         guard view.window != nil, view.bounds.width > 0, view.bounds.height > 0 else { return }
         let options = WKSnapshotConfiguration()
         options.rect = view.bounds
-        view.takeSnapshot(with: options) { [weak self, weak view] image, _ in
+        view.takeSnapshot(with: options) { [weak self, weak view] image, error in
             DispatchQueue.main.async {
-                guard let self = self, let view = view, let image = image else { return }
+                // No picture, or a snapshot error: do not guess. A wrong guess
+                // would reload a page that is fine.
+                guard let self = self, let view = view, let image = image, error == nil else { return }
                 guard self.phase == .ready else { return }
                 if !AgentController.isBlank(image) {
                     // A normal picture: the page is fine.
@@ -505,7 +524,9 @@ final class AgentController: NSObject, ObservableObject, WKNavigationDelegate, W
         }
     }
 
-    /// A picture with one flat colour means nothing was drawn.
+    /// A picture with one flat colour means nothing was drawn. A fully
+    /// transparent picture means the snapshot failed (WebKit can return one),
+    /// so it is not a blank page.
     private static func isBlank(_ image: UIImage) -> Bool {
         guard let cg = image.cgImage else { return false }
         let w = 16, h = 16
@@ -516,11 +537,14 @@ final class AgentController: NSObject, ObservableObject, WKNavigationDelegate, W
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
         var minLum = 255
         var maxLum = 0
+        var maxAlpha = 0
         for i in stride(from: 0, to: pixels.count, by: 4) {
+            if Int(pixels[i + 3]) > maxAlpha { maxAlpha = Int(pixels[i + 3]) }
             let lum = (Int(pixels[i]) * 299 + Int(pixels[i + 1]) * 587 + Int(pixels[i + 2]) * 114) / 1000
             if lum < minLum { minLum = lum }
             if lum > maxLum { maxLum = lum }
         }
+        if maxAlpha == 0 { return false }
         return (maxLum - minLum) <= 6
     }
 }
