@@ -313,8 +313,8 @@ final class AgentController: NSObject, ObservableObject, WKNavigationDelegate, W
     private func injectAgent(into view: WKWebView) {
         guard let host = view.url?.host, host == "deepseek.com" || host.hasSuffix(".deepseek.com") else { return }
         let world = WKContentWorld.world(name: AGENT_WORLD_NAME)
-        view.evaluateJavaScript(AgentController.agentSource, in: nil, in: world) { _, error in
-            if let error = error {
+        view.evaluateJavaScript(AgentController.agentSource, in: nil, in: world) { result in
+            if case .failure(let error) = result {
                 print("DeepSeek Agent: script injection failed: \(error)")
             }
         }
@@ -349,7 +349,7 @@ final class AgentController: NSObject, ObservableObject, WKNavigationDelegate, W
                 // The picture is one flat colour. Ask the page if it has any text yet.
                 view.evaluateJavaScript("(document.body && document.body.innerText || '').trim().length") { result, _ in
                     DispatchQueue.main.async {
-                        guard let self = self, self.phase == .ready else { return }
+                        guard self.phase == .ready else { return }
                         let textLength = (result as? NSNumber)?.intValue ?? -1
                         if textLength == 0 && self.blankChecks < 2 {
                             // Empty page that may still be starting (a slow phone or
