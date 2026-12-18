@@ -226,9 +226,15 @@ def run_process(argv, cwd, env, timeout_s, stdin_text=None):
     timed_out = False
     try:
         out, err = proc.communicate(input=stdin_text, timeout=timeout_s)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         timed_out = True
         print(f"[bridge] {argv[0]} timed out after {timeout_s}s; killing pid {proc.pid}", flush=True)
+        def _text(value):
+            if value is None:
+                return ""
+            return value.decode("utf-8", "replace") if isinstance(value, bytes) else value
+        partial_out = _text(exc.output)
+        partial_err = _text(exc.stderr)
         kill_group(proc)
         try:
             out, err = proc.communicate(timeout=5)
@@ -244,7 +250,7 @@ def run_process(argv, cwd, env, timeout_s, stdin_text=None):
                 proc.wait(timeout=5)
             except Exception:                                # noqa: BLE001
                 pass
-            out, err = "", ""
+            out, err = partial_out, partial_err
     finally:
         _current["proc"] = None
     print(f"[bridge] {argv[0]} finished with code {proc.returncode}", flush=True)
