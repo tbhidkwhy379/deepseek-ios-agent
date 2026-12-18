@@ -1,0 +1,21 @@
+// iSH configuration for the embedded runtime in DeepSeek Agent.
+// The upstream identifier (app.ish.iSH) is replaced by a unique one, and all
+// code-signing / provisioning requirements are removed. DeepSeek Agent is built
+// unsigned (CODE_SIGNING_ALLOWED=NO) and SideStore signs the IPA on the phone.
+//
+// iSH is GPL-3.0; see ish/LICENSE.md and ish/LICENSE.IOS.
+ROOT_BUNDLE_IDENTIFIER = com.deepseekagent.ish
+DEVELOPMENT_TEAM =
+CODE_SIGNING_ALLOWED = NO
+CODE_SIGNING_REQUIRED = NO
+CODE_SIGN_IDENTITY =
+CODE_SIGN_STYLE = Manual
+PROVISIONING_PROFILE_SPECIFIER =
+PROVISIONING_PROFILE =
+
+// Logging channels for iSH (empty keeps the log quiet).
+ISH_LOG =
+ISH_LOGGER = $(ISH_LOGGER_$(PLATFORM_NAME))
+ISH_LOGGER_iphoneos = nslog
+ISH_LOGGER_iphonesimulator = nslog
+ISH_LOGGER_macosx = dprintf

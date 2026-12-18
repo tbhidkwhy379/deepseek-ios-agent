@@ -20,12 +20,13 @@ permissions:
 jobs:
   build:
     runs-on: macos-latest
+    timeout-minutes: 90
     steps:
       - name: Get the code
         uses: actions/checkout@v4
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install build tools (XcodeGen, meson, ninja, LLVM, libarchive)
+        run: brew install xcodegen meson ninja llvm lld libarchive
 
       - name: Get the Python runtime (BeeWare Python-Apple-support)
         run: |
@@ -36,6 +37,21 @@ jobs:
           echo "fe2838f5e2e896f0d6b51ca6489002c0f8890965f157de747b01d84d409eb126  python-ios.tar.gz" | shasum -a 256 -c -
           tar xzf python-ios.tar.gz
           test -f Python.xcframework/build/utils.sh
+
+      - name: Build the vendored iSH core for iOS (unsigned static libraries)
+        run: |
+          set -euo pipefail
+          bash scripts/build_ish_ios.sh
+          test -f ish/build-ios/libish.a
+          test -f ish/build-ios/libish_emu.a
+          test -f ish/build-ios/libfakefs.a
+
+      - name: Build the Alpine Linux rootfs for embedded iSH
+        run: |
+          set -euo pipefail
+          bash scripts/build_rootfs.sh
+          test -f ish-rootfs/base/meta.db
+          test -d ish-rootfs/base/data
 
       - name: Set the app icon
         run: |
@@ -72,6 +88,9 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
             build
 
       - name: Add the Python standard library and modules to the app
@@ -105,7 +124,15 @@ jobs:
           # The scripts must be inside the app, or the agent will not load:
           for f in config parser deepseek main; do test -f "$APP/$f.js" || { echo "Missing $f.js in app"; exit 1; }; done
           test -f "$APP/bridge.py" || { echo "Missing bridge.py in app"; exit 1; }
+          test -f "$APP/ish-rootfs/base/meta.db" || { echo "Missing embedded Alpine rootfs (meta.db)"; exit 1; }
+          test -d "$APP/ish-rootfs/base/data" || { echo "Missing embedded Alpine rootfs (data)"; exit 1; }
           test -f "$APP/Assets.car" || { echo "Missing app icon assets"; exit 1; }
+          echo "App bundles:"
+          ls -la "$APP" | head -30
+          # Confirm the app itself is unsigned (SideStore signs it after download).
+          if codesign -dv "$APP" 2>&1 | grep -q 'Authority='; then
+            echo "error: app has a code signature authority"; exit 1
+          fi
           rm -rf Payload DeepSeekAgent.ipa
           mkdir Payload
           cp -R "$APP" Payload/

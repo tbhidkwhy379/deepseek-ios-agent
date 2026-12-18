@@ -1,5 +1,14 @@
 # Downloaded by the build workflow (too big for git)
 Python.xcframework/
 python-ios.tar.gz
+
+# Generated at build time; never commit the Alpine rootfs or build folders.
+ish-rootfs/
+.ish-cache/
+ish/build-ios/
+ish/build-ios-tools/
+ish/build-host/
+ish/build/
+
 build/
 __pycache__/

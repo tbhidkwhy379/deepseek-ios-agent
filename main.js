@@ -218,9 +218,16 @@
       #zs-settings[hidden]{display:none}
       #zs-settings label{display:flex;flex-direction:column;gap:2px;font-size:12px;opacity:.95}
       #zs-settings label.zs-check{flex-direction:row;align-items:center;gap:6px;font-size:13px;font-weight:600}
-      #zs-settings input[type=number],#zs-settings textarea,#zs-settings select{background:#2c2c2e;color:#fff;border:1px solid #ffffff30;
+      #zs-settings input[type=number],#zs-settings input[type=password],#zs-settings input[type=text],#zs-settings textarea,#zs-settings select{background:#2c2c2e;color:#fff;border:1px solid #ffffff30;
         border-radius:7px;padding:6px 8px;font:13px -apple-system,system-ui,sans-serif;width:100%;box-sizing:border-box}
       #zs-settings textarea{resize:vertical;min-height:54px}
+      #zs-token-note{font-size:11px;opacity:.65;line-height:1.3}
+      #zs-log{position:fixed;left:4vw;right:4vw;top:10vh;max-height:78vh;z-index:2147483647;pointer-events:auto;background:#1c1c1ef7;border:1px solid #ffffff40;border-radius:14px;padding:10px;display:flex;flex-direction:column;gap:6px;box-shadow:0 8px 30px #000a;font:13px/1.35 -apple-system,system-ui,sans-serif;color:#f2f2f7}
+      #zs-log[hidden]{display:none}
+      #zs-log-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+      #zs-log-close{background:#3a3a3c;color:#fff;border:0;border-radius:8px;padding:5px 10px;font:600 12px -apple-system,system-ui,sans-serif}
+      #zs-log-state{font-size:11px;opacity:.75;word-break:break-word}
+      #zs-log-text{margin:0;white-space:pre-wrap;word-break:break-word;overflow:auto;font:11px/1.35 ui-monospace,Menlo,monospace;flex:1 1 auto;min-height:120px;max-height:60vh;-webkit-user-select:text;user-select:text}
       #zs-settings input[type=checkbox]{width:18px;height:18px;accent-color:#0a84ff}
       #zs-settings .zs-two{display:flex;gap:6px}
       #zs-settings .zs-two label{flex:1 1 0}
@@ -266,6 +273,14 @@
               </select>
             </label>
             <div id="zs-bg-note">Silent audio plays a quiet loop. Location uses the phone's location and shows a blue arrow. Both keep the agent running when you leave the app.</div>
+            <label>GitHub access token (optional)
+              <input type="password" id="zs-set-token" placeholder="ghp_… or github_pat_…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+            </label>
+            <div id="zs-token-note">GitHub token: checking…</div>
+            <div id="zs-set-actions">
+              <button id="zs-runtime-log" type="button">Runtime log</button>
+              <button id="zs-token-clear" type="button">Clear token</button>
+            </div>
             <label>Extra instructions (optional)<textarea id="zs-set-custom" rows="3" placeholder="Extra rules for the agent"></textarea></label>
             <div id="zs-set-actions">
               <button id="zs-set-save" class="zs-go">Save</button>
@@ -274,6 +289,11 @@
             <button id="zs-clear-files">Clear all files</button>
           </div>
           <div id="zs-msg" hidden></div>
+        </div>
+        <div id="zs-log" hidden>
+          <div id="zs-log-top"><b>Alpine Linux runtime (embedded iSH)</b><button id="zs-log-close" type="button">Close</button></div>
+          <div id="zs-log-state">Loading…</div>
+          <pre id="zs-log-text"></pre>
         </div>`;
       document.body.appendChild(root);
       pill = root.querySelector("#zs-pill"); box = root.querySelector("#zs-box");
@@ -293,6 +313,54 @@
       const fCustom = root.querySelector("#zs-set-custom");
       const fBackground = root.querySelector("#zs-set-background");
       const bgNote = root.querySelector("#zs-bg-note");
+      const fToken = root.querySelector("#zs-set-token");
+      const tokenNote = root.querySelector("#zs-token-note");
+      const logEl = root.querySelector("#zs-log");
+      const logState = root.querySelector("#zs-log-state");
+      const logText = root.querySelector("#zs-log-text");
+      let tokenSaved = false;
+      let logTimer = null;
+      const refreshTokenStatus = async () => {
+        if (!nativeHandler()) {
+          fToken.disabled = true;
+          tokenNote.textContent = "GitHub token works in the iOS app only.";
+          return;
+        }
+        const res = await nativeCall({ action: "getTokenStatus" });
+        if (res && typeof res.saved === "boolean") tokenSaved = res.saved;
+        fToken.placeholder = tokenSaved ? "Saved in Keychain — leave empty to keep it" : "ghp_… or github_pat_…";
+        tokenNote.textContent = tokenSaved
+          ? "GitHub token: saved in the iOS Keychain. It is used by /github only and hidden from AI output."
+          : "GitHub token: none. Paste a token to let /github push, pull and open GitHub.";
+      };
+      const refreshRuntimeLog = async () => {
+        if (!nativeHandler()) {
+          logState.textContent = "Runtime log works in the iOS app only.";
+          logText.textContent = "";
+          return;
+        }
+        const res = await nativeCall({ action: "runtimeStatus" });
+        if (!res) return;
+        logState.textContent = (res.state || "Unknown") + (res.running ? " · kernel running" : "") +
+          (res.tokenSaved ? " · token saved" : " · no token");
+        const txt = String(res.log || "");
+        const atBottom = logText.scrollHeight - logText.scrollTop - logText.clientHeight < 30;
+        logText.textContent = txt || "(no output yet)";
+        if (atBottom) logText.scrollTop = logText.scrollHeight;
+      };
+      const openRuntimeLog = async () => {
+        logEl.hidden = false;
+        await refreshRuntimeLog();
+        clearInterval(logTimer);
+        logTimer = setInterval(refreshRuntimeLog, 1000);
+      };
+      const closeRuntimeLog = () => {
+        logEl.hidden = true;
+        clearInterval(logTimer);
+        logTimer = null;
+      };
+      root.querySelector("#zs-runtime-log").addEventListener("click", openRuntimeLog);
+      root.querySelector("#zs-log-close").addEventListener("click", closeRuntimeLog);
       const fillSettings = () => {
         fEnabled.checked = SET.enabled;
         fCompact.value = SET.autoCompact;
@@ -318,8 +386,9 @@
       }
       setBtn.addEventListener("click", () => {
         setPanel.hidden = !setPanel.hidden;
-        if (!setPanel.hidden) fillSettings();
+        if (!setPanel.hidden) { fillSettings(); refreshTokenStatus(); }
       });
+      refreshTokenStatus();
       fEnabled.addEventListener("change", () => {
         SET.enabled = fEnabled.checked;
         saveSettings();
@@ -339,6 +408,14 @@
         saveSettings();
         fillSettings();
         refresh();
+        let tokenMsg = "";
+        const rawToken = fToken.value.trim();
+        if (rawToken && nativeHandler()) {
+          const tr = await nativeCall({ action: "setToken", token: rawToken });
+          tokenMsg = (tr && tr.message) || "GitHub token saved.";
+          fToken.value = "";
+          refreshTokenStatus();
+        }
         const res = await nativeCall({ action: "setBackground", mode: SET.backgroundMode });
         if (res) {
           if (res.mode && BG_LABELS[res.mode]) {
@@ -346,10 +423,18 @@
             saveSettings();
             fillSettings();
           }
-          toast(res.message || ("Background: " + BG_LABELS[SET.backgroundMode]));
+          const bgMsg = res.message || ("Background: " + BG_LABELS[SET.backgroundMode]);
+          toast(tokenMsg ? tokenMsg + " " + bgMsg : bgMsg);
         } else {
-          toast("Settings saved.");
+          toast(tokenMsg || "Settings saved.");
         }
+      });
+      root.querySelector("#zs-token-clear").addEventListener("click", async () => {
+        if (!nativeHandler()) return;
+        const tr = await nativeCall({ action: "setToken", token: "" });
+        fToken.value = "";
+        refreshTokenStatus();
+        toast((tr && tr.message) || "GitHub token cleared.");
       });
       root.querySelector("#zs-set-reset").addEventListener("click", async () => {
         Object.assign(SET, SET_DEFAULTS, { enabled: SET.enabled });
@@ -463,11 +548,11 @@
       root.querySelector("#zs-health").addEventListener("click", async () => {
         const h = await bridgeHealth();
         if (!h.ok) return banner("err", "Bridge not reachable",
-          "The app's built-in Python bridge did not start: " + (h.error || "unknown error") +
-          "\nTo use the full shell, open the iSH app and run:  cd /workspace && python3 bridge.py");
+          "The Linux runtime may still be starting, or the in-app Python bridge did not start: " + (h.error || "unknown error") +
+          "\nOpen ⚙ Settings and tap Runtime log to see the Linux boot messages.");
         const inApp = h.info.mode === "in-app";
         const t = h.info.tools || {};
-        const where = inApp ? "in-app Python (only /py)" : "iSH shell (all commands)";
+        const where = inApp ? "in-app Python (only /py)" : (h.info.runtime === "embedded" ? "embedded Alpine Linux (iSH)" : "iSH shell (all commands)");
         toast(`Bridge OK · ${where} · workspace ${h.info.workspace}\npython ${t.python3 ? "✓" : "✗"}  node ${t.node ? "✓" : "✗"}  git ${t.git ? "✓" : "✗"}  gh ${t.gh ? "✓" : "–"}\nGitHub token: ${h.info.github_token ? "found" : "none"}`);
       });
       msgEl.addEventListener("click", () => { msgEl.hidden = true; });
@@ -1150,12 +1235,12 @@
       const h = await bridgeHealth();
       if (!h.ok) {
         ui.banner("err", "Bridge not reachable",
-          "The app's built-in Python bridge did not start: " + (h.error || "unknown error") +
-          "\nTo use the full shell, open the iSH app and run:  cd /workspace && python3 bridge.py\nKeep iSH running, then tap Start again.");
+          "The embedded Alpine Linux runtime is not ready, and the in-app Python bridge did not start: " + (h.error || "unknown error") +
+          "\nOpen ⚙ Settings and tap Runtime log to see the Linux boot messages, then tap Start again.");
         return;
       }
       if (h.info.mode === "in-app") {
-        ui.toast("Using the app's built-in Python (in-app bridge).\nOnly /py works. For /linux, /node and /github, open iSH and run:  cd /workspace && python3 bridge.py");
+        ui.toast("Using the in-app Python fallback (only /py). The embedded Alpine Linux runtime is still starting. Open ⚙ → Runtime log to see its progress.");
       }
       const mode = await P.ensureComposerReady("startup");
       if (!mode || !mode.ready) {

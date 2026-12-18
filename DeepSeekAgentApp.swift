@@ -477,6 +477,19 @@ final class NativeHandler: NSObject, WKScriptMessageHandlerWithReply {
                 BackgroundKeeper.shared.setMode(wanted) { reply in
                     DispatchQueue.main.async { replyHandler(reply, nil) }
                 }
+            case "getTokenStatus":
+                replyHandler(["saved": LinuxRuntimeManager.shared.hasGitHubToken()], nil)
+            case "setToken":
+                let token = dict["token"] as? String ?? ""
+                LinuxRuntimeManager.shared.setGitHubToken(token) { message in
+                    DispatchQueue.main.async {
+                        replyHandler(["ok": true,
+                                      "saved": LinuxRuntimeManager.shared.hasGitHubToken(),
+                                      "message": message], nil)
+                    }
+                }
+            case "runtimeStatus":
+                replyHandler(LinuxRuntimeManager.shared.status(), nil)
             default:
                 replyHandler(nil, "unknown native request")
             }
@@ -491,6 +504,8 @@ final class NativeHandler: NSObject, WKScriptMessageHandlerWithReply {
 struct DeepSeekAgentApp: App {
     init() {
         CrashReporter.install()
+        // Boot the embedded Alpine Linux (iSH) runtime in the background.
+        LinuxRuntimeManager.shared.start()
     }
 
     var body: some Scene {

@@ -50,6 +50,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 #  SETTINGS  (edit here, or set the environment variable of the same name)
 # ----------------------------------------------------------------------------
 EMBEDDED = os.environ.get("ZS_EMBEDDED") == "1"          # True = running inside the iOS app
+EMBEDDED_ISH = os.environ.get("ZS_EMBEDDED_ISH") == "1"  # True = inside the app's embedded iSH
 WORKSPACE = os.environ.get("ZS_WORKSPACE", "/workspace")  # where all work happens
 HOST = os.environ.get("ZS_HOST", "127.0.0.1")             # 127.0.0.1 = this device only
 PORT = int(os.environ.get("ZS_PORT", "8766" if EMBEDDED else "8765"))  # 8765 = iSH, 8766 = in-app
@@ -89,6 +90,27 @@ def read_token():
     except OSError:
         return ""
 
+
+def write_token(token):
+    """Saves or clears the GitHub token file. Returns an error text or None."""
+    token = str(token or "").strip()
+    try:
+        if not token:
+            try:
+                os.remove(TOKEN_FILE)
+            except FileNotFoundError:
+                pass
+            return None
+        parent = os.path.dirname(TOKEN_FILE)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(token + "\n")
+        os.chmod(TOKEN_FILE, 0o600)
+        return None
+    except OSError as exc:
+        return f"could not save the GitHub token: {exc}"
 
 def ensure_askpass():
     """A tiny script git calls to get the username / password (token)."""
@@ -478,10 +500,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, "forbidden")
         if self.path.split("?")[0] == "/health":
             if EMBEDDED:
-                body = json.dumps({"ok": True, "mode": "in-app", "workspace": WORKSPACE,
-                                   "tools": inapp_tool_versions(), "github_token": False})
+                body = json.dumps({"ok": True, "mode": "in-app", "runtime": "in-app",
+                                   "workspace": WORKSPACE, "tools": inapp_tool_versions(),
+                                   "github_token": bool(read_token())})
             else:
-                body = json.dumps({"ok": True, "mode": "ish", "workspace": WORKSPACE, "tools": tool_versions(),
+                body = json.dumps({"ok": True, "mode": "ish",
+                                   "runtime": "embedded" if EMBEDDED_ISH else "ish",
+                                   "workspace": WORKSPACE, "tools": tool_versions(),
                                    "github_token": bool(read_token())})
             return self._send(200, body, "application/json")
         return self._send(404, "not found")
@@ -504,6 +529,14 @@ class Handler(BaseHTTPRequestHandler):
                 kill_group(proc)
                 return self._send(200, "cancelled")
             return self._send(200, "nothing running")
+
+        if path == "/token":
+            error = write_token(payload.get("token", ""))
+            if error:
+                return self._send(500, error)
+            token = read_token()
+            print(f"[bridge] GitHub token {'updated' if token else 'cleared'}", flush=True)
+            return self._send(200, "GitHub token saved." if token else "GitHub token cleared.")
 
         if path == "/file":
             return self._send(200, file_payload(payload.get("path", "")), "application/json")
