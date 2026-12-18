@@ -60,9 +60,6 @@ Every push to `main` runs the **Build unsigned IPA** workflow and makes an IPA a
 
 To publish a release, run the workflow by hand and enter a version, for example `1.0.9`. The workflow creates the release with the IPA and source zip.
 
-### Change the app icon
-
-Upload your image to the repository root as `app-icon.png`. A 1024×1024 square image works best. You can also use `app-icon.jpg`, `app-icon.jpeg`, `AppIcon.png` or `logo.png`. The build uses this image as the app icon. If no image is there, the build uses the default robot icon.
 
 ## Disclaimer & Terms of Service
 
