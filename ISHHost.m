@@ -61,7 +61,7 @@ BOOL zs_ish_is_running(void) {
     return zs_running;
 }
 
-/// Copies a block to the heap (the header is plain C, so use Block_copy).
+/// Stores a copy of the handler block.
 static void zs_store_log_handler(void (^handler)(NSString *)) {
     zs_log_handler = [handler copy];
     if (handler != nil) {

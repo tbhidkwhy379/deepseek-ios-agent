@@ -86,6 +86,7 @@ targets:
           - "-force_load"
           - "$(SRCROOT)/ish/build-ios/libfakefs.a"
           - "-lsqlite3"
+          - "-lresolv"
         # Build UNSIGNED: SideStore signs the app on your phone. These settings
         # also remove every development team / provisioning profile requirement.
         CODE_SIGN_STYLE: Manual
