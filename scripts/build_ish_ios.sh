@@ -73,19 +73,28 @@ endian = 'little'
 needs_exe_wrapper = true
 EOF
 
+LOG="$TOOLS/build.log"
 if [[ ! -f "$BUILD/build.ninja" ]]; then
     rm -rf "$BUILD"
-    meson setup "$BUILD" "$ISH" \
+    if ! meson setup "$BUILD" "$ISH" \
         --cross-file "$TOOLS/cross.txt" \
         --buildtype=debugoptimized \
         -Dkernel=ish \
         -Dengine=asbestos \
         -Dlog='' \
         -Dnolog='' \
-        -Dlog_handler=dprintf
+        -Dlog_handler=dprintf >"$LOG" 2>&1; then
+        echo "error: meson setup failed (last 70 lines):" >&2
+        tail -n 70 "$LOG" >&2
+        exit 1
+    fi
 fi
 
-ninja -C "$BUILD" libish.a libish_emu.a libfakefs.a
+if ! ninja -C "$BUILD" libish.a libish_emu.a libfakefs.a >"$LOG" 2>&1; then
+    echo "error: ninja failed (last 70 lines):" >&2
+    tail -n 70 "$LOG" >&2
+    exit 1
+fi
 
 for f in libish.a libish_emu.a libfakefs.a vdso/libvdso.so.elf; do
     if [[ ! -f "$BUILD/$f" ]]; then

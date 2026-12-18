@@ -70,14 +70,23 @@ HOST_BUILD="$ISH/build-host"
 if [[ ! -x "$HOST_BUILD/tools/fakefsify" && ! -x "$HOST_BUILD/fakefsify" ]]; then
     echo "Building iSH fakefsify for the host…"
     rm -rf "$HOST_BUILD"
-    meson setup "$HOST_BUILD" "$ISH" \
+    LOG="$CACHE_DIR/fakefsify-build.log"
+    if ! meson setup "$HOST_BUILD" "$ISH" \
         --buildtype=release \
         -Dkernel=ish \
         -Dengine=asbestos \
         -Dlog='' \
         -Dnolog='' \
-        -Dlog_handler=dprintf
-    ninja -C "$HOST_BUILD" tools/fakefsify
+        -Dlog_handler=dprintf >"$LOG" 2>&1; then
+        echo "error: meson setup (host fakefsify) failed (last 70 lines):" >&2
+        tail -n 70 "$LOG" >&2
+        exit 1
+    fi
+    if ! ninja -C "$HOST_BUILD" tools/fakefsify >"$LOG" 2>&1; then
+        echo "error: ninja (host fakefsify) failed (last 70 lines):" >&2
+        tail -n 70 "$LOG" >&2
+        exit 1
+    fi
 fi
 
 FAKEFSIFY=""
