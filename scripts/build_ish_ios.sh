@@ -15,8 +15,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ISH="$ROOT/ish"
-BUILD="$ISH/build-ios"
-TOOLS="$ISH/build-ios-tools"
+ISH_SDK="${ISH_SDK:-iphoneos}"
+BUILD="${ISH_BUILD_DIR:-$ISH/build-ios}"
+TOOLS="${ISH_TOOLS_DIR:-$ISH/build-ios-tools}"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
     echo "error: build_ish_ios.sh needs macOS with Xcode (xcrun, iPhoneOS SDK)." >&2
@@ -43,18 +44,23 @@ if ! command -v ld.lld >/dev/null 2>&1; then
     exit 1
 fi
 
-SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+SDK_PATH="$(xcrun --sdk "$ISH_SDK" --show-sdk-path)"
 MIN_IOS="${IPHONEOS_DEPLOYMENT_TARGET:-15.0}"
+if [[ "$ISH_SDK" == "iphonesimulator" ]]; then
+    MIN_FLAG="-mios-simulator-version-min=$MIN_IOS"
+else
+    MIN_FLAG="-miphoneos-version-min=$MIN_IOS"
+fi
 
 mkdir -p "$TOOLS"
 
 cat > "$TOOLS/cc-ios.sh" <<EOF
 #!/bin/sh
-exec xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=$MIN_IOS -isysroot "$SDK_PATH" "\$@"
+exec xcrun --sdk $ISH_SDK clang -arch arm64 $MIN_FLAG -isysroot "$SDK_PATH" "\$@"
 EOF
 cat > "$TOOLS/ar-ios.sh" <<EOF
 #!/bin/sh
-exec xcrun --sdk iphoneos ar "\$@"
+exec xcrun --sdk $ISH_SDK ar "\$@"
 EOF
 chmod +x "$TOOLS/cc-ios.sh" "$TOOLS/ar-ios.sh"
 

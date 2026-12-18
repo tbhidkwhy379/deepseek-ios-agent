@@ -151,6 +151,47 @@ jobs:
           path: DeepSeekAgent.ipa
           if-no-files-found: error
 
+      - name: Build the app for the iOS Simulator (for the runtime test)
+        run: |
+          set -euo pipefail
+          rm -rf ish/build-ios ish/build-ios-tools build-sim
+          ISH_SDK=iphonesimulator bash scripts/build_ish_ios.sh
+          xcodebuild \
+            -project DeepSeekAgent.xcodeproj \
+            -scheme DeepSeekAgent \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build-sim \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            build
+          APP_SIM="$PWD/build-sim/Build/Products/Release-iphonesimulator/DeepSeekAgent.app"
+          test -d "$APP_SIM" || { echo "Simulator app not found at $APP_SIM"; find build-sim -name '*.app' -maxdepth 6; exit 1; }
+          export CODESIGNING_FOLDER_PATH="$APP_SIM"
+          export PROJECT_DIR="$PWD"
+          export EFFECTIVE_PLATFORM_NAME="-iphonesimulator"
+          export PLATFORM_FAMILY_NAME="iOS"
+          export PRODUCT_BUNDLE_IDENTIFIER="com.deepseekagent.app"
+          export ARCHS="arm64"
+          source Python.xcframework/build/utils.sh
+          install_python Python.xcframework
+          test -f "$APP_SIM/Frameworks/Python.framework/Python"
+          test -f "$APP_SIM/python/lib/python3.15/os.py"
+          test -f "$APP_SIM/ish-rootfs/base/meta.db"
+          echo "Simulator app ready: $APP_SIM"
+
+      - name: Test the embedded Alpine runtime on the iOS Simulator
+        run: |
+          set -euo pipefail
+          bash scripts/test_runtime_sim.sh "build-sim/Build/Products/Release-iphonesimulator/DeepSeekAgent.app"
+
       - name: Publish release
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.version != '' }}
         env:
