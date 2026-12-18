@@ -103,9 +103,6 @@ xcodebuild -project DeepSeekAgent.xcodeproj -scheme DeepSeekAgent \
   CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="" build
 ```
 
-### Change the app icon
-
-Upload your image to the repository root as `app-icon.png`. A 1024×1024 square image works best. You can also use `app-icon.jpg`, `app-icon.jpeg`, `AppIcon.png` or `logo.png`. The build uses this image as the app icon. If no image is there, the build uses the default robot icon.
 
 ## Disclaimer & Terms of Service
 
