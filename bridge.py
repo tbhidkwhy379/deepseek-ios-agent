@@ -230,7 +230,21 @@ def run_process(argv, cwd, env, timeout_s, stdin_text=None):
         timed_out = True
         print(f"[bridge] {argv[0]} timed out after {timeout_s}s; killing pid {proc.pid}", flush=True)
         kill_group(proc)
-        out, err = proc.communicate()
+        try:
+            out, err = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            # A child can keep the pipes open. Do not hang the request forever.
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                try:
+                    if stream is not None:
+                        stream.close()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=5)
+            except Exception:                                # noqa: BLE001
+                pass
+            out, err = "", ""
     finally:
         _current["proc"] = None
     print(f"[bridge] {argv[0]} finished with code {proc.returncode}", flush=True)
