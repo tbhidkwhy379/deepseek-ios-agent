@@ -84,15 +84,15 @@ if [[ ! -f "$BUILD/build.ninja" ]]; then
         -Dlog='' \
         -Dnolog='' \
         -Dlog_handler=dprintf >"$LOG" 2>&1; then
-        echo "error: meson setup failed (last 70 lines):" >&2
-        tail -n 70 "$LOG" >&2
+        echo "error: meson setup failed (last 25 lines):" >&2
+        tail -n 25 "$LOG" >&2
         exit 1
     fi
 fi
 
 if ! ninja -C "$BUILD" libish.a libish_emu.a libfakefs.a >"$LOG" 2>&1; then
-    echo "error: ninja failed (last 70 lines):" >&2
-    tail -n 70 "$LOG" >&2
+    echo "error: ninja failed (last 25 lines):" >&2
+    tail -n 25 "$LOG" >&2
     exit 1
 fi
 

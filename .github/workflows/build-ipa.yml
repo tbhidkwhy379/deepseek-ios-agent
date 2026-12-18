@@ -26,7 +26,12 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install build tools (XcodeGen, meson, ninja, LLVM, libarchive)
-        run: brew install xcodegen meson ninja llvm lld libarchive
+        run: |
+          set -euo pipefail
+          brew install xcodegen meson ninja llvm lld libarchive > /tmp/brew-install.log 2>&1 || {
+            echo "brew install failed:"; tail -n 40 /tmp/brew-install.log; exit 1;
+          }
+          echo "Build tools installed: $(xcodegen --version), meson $(meson --version), ninja $(ninja --version)"
 
       - name: Get the Python runtime (BeeWare Python-Apple-support)
         run: |
