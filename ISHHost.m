@@ -161,8 +161,9 @@ DEFINE_TTY_DRIVER(ios_console_driver, &zs_tty_ops, TTY_CONSOLE_MAJOR, 64);
 //  Kernel callbacks
 // ---------------------------------------------------------------------------
 static void zs_exit_callback(struct task *task, int code) {
-    // We care about init and its direct children (same rule as iSH's app).
-    if (task->parent != NULL && task->parent->parent != NULL) {
+    // The shell/bridge runs as init (pid 1). Ignore short-lived child
+    // processes (apk, git, node, ...) so they do not stop the runtime.
+    if (task == NULL || task->pid != 1) {
         return;
     }
     zs_running = NO;

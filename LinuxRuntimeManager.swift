@@ -200,6 +200,7 @@ final class LinuxRuntimeManager: ObservableObject {
     /// The shell command passed to `/bin/sh -c`. The complete bridge.py source
     /// is inlined in a heredoc, so the runtime never looks for bridge.py on disk.
     private func makeBootCommand(bridgeSource: String) -> String {
+        let bridgeBase64 = Data(bridgeSource.utf8).base64EncodedString()
         var lines: [String] = []
         lines.append("export ZS_WORKSPACE=/workspace ZS_PORT=8765 ZS_HOST=127.0.0.1")
         lines.append("export ZS_GITHUB_TOKEN_FILE=/root/.github_token ZS_EMBEDDED_ISH=1")
@@ -227,9 +228,7 @@ final class LinuxRuntimeManager: ObservableObject {
         lines.append("fi")
         lines.append("if command -v python3 >/dev/null 2>&1; then")
         lines.append("  echo '[linux] Starting bridge.py on 127.0.0.1:8765…'")
-        lines.append("  exec python3 - <<'ZS_BRIDGE_EOF'")
-        lines.append(bridgeSource.hasSuffix("\n") ? bridgeSource : bridgeSource + "\n")
-        lines.append("ZS_BRIDGE_EOF")
+        lines.append("  exec python3 -c \"import base64;exec(compile(base64.b64decode('\(bridgeBase64)'),'bridge.py','exec'))\"")
         lines.append("fi")
         lines.append("echo '[linux] python3 is not installed yet. Keep the app open and connected, then reopen it.'")
         lines.append("while true; do sleep 60; done")
