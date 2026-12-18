@@ -91,38 +91,44 @@ import urllib.error
 import urllib.request
 
 url = sys.argv[1]
-command = """set -e
-uname -a
-git --version
-node -v
-npm -v
-python3 --version
-pip --version
-pip install --quiet --no-cache-dir six
-python3 -c "import six; print('six', six.__version__)"
-"""
-body = json.dumps({"cmd": "linux", "arg": command, "timeout": 600}).encode("utf-8")
-request = urllib.request.Request(
-    url, data=body,
-    headers={"Content-Type": "application/json", "X-ZS-Agent": "1"},
-)
-try:
-    output = urllib.request.urlopen(request, timeout=650).read().decode("utf-8", "replace")
-except Exception as error:  # noqa: BLE001
-    print(f"error: guest command request failed: {error}")
+checks = [
+    ("uname -a", 30, ["Linux"]),
+    ("git --version", 30, ["git version"]),
+    ("node -v", 60, ["v"]),
+    ("npm -v", 90, ["."]),
+    ("python3 --version", 30, ["Python 3"]),
+    ("pip --version", 60, ["pip "]),
+    ("pip install --quiet --no-cache-dir six && python3 -c \"import six; print('six', six.__version__)\"", 180, ["six "]),
+]
+all_output = []
+failed = False
+for command, timeout_s, needles in checks:
+    print(f"---- guest command: {command} (timeout {timeout_s}s) ----", flush=True)
+    body = json.dumps({"cmd": "linux", "arg": command, "timeout": timeout_s}).encode("utf-8")
+    request = urllib.request.Request(
+        url, data=body,
+        headers={"Content-Type": "application/json", "X-ZS-Agent": "1"},
+    )
+    try:
+        output = urllib.request.urlopen(request, timeout=timeout_s + 20).read().decode("utf-8", "replace")
+    except Exception as error:  # noqa: BLE001
+        print(f"error: guest command request failed: {error}", flush=True)
+        failed = True
+        break
+    print(output, flush=True)
+    all_output.append(command + "\n" + output)
+    match = re.search(r"\[EXIT_CODE\]\s*\n?(\d+)", output)
+    if not match or match.group(1) != "0":
+        print("error: guest command exit code is not 0", flush=True)
+        failed = True
+        continue
+    for needle in needles:
+        if needle not in output:
+            print(f"error: output is missing {needle!r}", flush=True)
+            failed = True
+open("/tmp/sim-runtime-test.txt", "w", encoding="utf-8").write("\n".join(all_output))
+if failed:
     sys.exit(1)
-
-print(output)
-open("/tmp/sim-runtime-test.txt", "w", encoding="utf-8").write(output)
-
-match = re.search(r"\[EXIT_CODE\]\s*\n?(\d+)", output)
-if not match or match.group(1) != "0":
-    print("error: guest command exit code is not 0")
-    sys.exit(1)
-for needle in ("Linux", "git version", "Python 3", "pip ", "six "):
-    if needle not in output:
-        print(f"error: output is missing {needle!r}")
-        sys.exit(1)
 print("Embedded runtime checks passed.")
 PY
 status=$?

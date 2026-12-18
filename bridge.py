@@ -208,6 +208,7 @@ def error_result(message, code=2):
 def run_process(argv, cwd, env, timeout_s, stdin_text=None):
     """Runs argv, returns the formatted [EXIT_CODE]/[STDOUT]/[STDERR] text."""
     try:
+        print(f"[bridge] spawning {argv[0]}…", flush=True)
         proc = subprocess.Popen(
             argv, cwd=cwd, env=env,
             stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
@@ -215,6 +216,7 @@ def run_process(argv, cwd, env, timeout_s, stdin_text=None):
             text=True, errors="replace",
             start_new_session=True,           # own process group -> can kill children too
         )
+        print(f"[bridge] spawned pid {proc.pid}", flush=True)
     except FileNotFoundError:
         return error_result(f"command not found: {argv[0]}. Install it with: apk add {argv[0]}", 127)
     except OSError as exc:
@@ -226,10 +228,12 @@ def run_process(argv, cwd, env, timeout_s, stdin_text=None):
         out, err = proc.communicate(input=stdin_text, timeout=timeout_s)
     except subprocess.TimeoutExpired:
         timed_out = True
+        print(f"[bridge] {argv[0]} timed out after {timeout_s}s; killing pid {proc.pid}", flush=True)
         kill_group(proc)
         out, err = proc.communicate()
     finally:
         _current["proc"] = None
+    print(f"[bridge] {argv[0]} finished with code {proc.returncode}", flush=True)
 
     code = proc.returncode
     if timed_out:
