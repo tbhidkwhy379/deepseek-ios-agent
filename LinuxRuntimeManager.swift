@@ -221,7 +221,7 @@ final class LinuxRuntimeManager: ObservableObject {
         lines.append("  fi")
         lines.append("fi")
         lines.append("mkdir -p /etc /root")
-        lines.append("printf '[global]\\nbreak-system-packages = true\\n' > /etc/pip.conf")
+        lines.append("if /usr/bin/pip3 --version 2>/dev/null | awk '{split($2,a,\".\"); exit !(a[1]>=23)}'; then printf '[global]\\nbreak-system-packages = true\\n' > /etc/pip.conf; fi")
         lines.append("if [ -x /usr/bin/pip3 ] && [ ! -e /usr/bin/pip ]; then ln -sf /usr/bin/pip3 /usr/bin/pip; fi")
         lines.append("if ! grep -q '^nameserver' /etc/resolv.conf 2>/dev/null; then")
         lines.append("  printf 'nameserver 1.1.1.1\\nnameserver 8.8.8.8\\n' > /etc/resolv.conf")

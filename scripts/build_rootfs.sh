@@ -23,15 +23,15 @@ ISH="$ROOT/ish"
 OUT_DIR="${ISH_ROOTFS_DIR:-$ROOT/ish-rootfs}"
 CACHE_DIR="${ISH_ROOTFS_CACHE:-$ROOT/.ish-cache}"
 
-# Alpine 3.18 is used on purpose: the iSH project wiki recommends 3.18 for
-# general use. Alpine 3.19+ ships Python 3.14 (3.24+) and Node.js builds that
-# hit unsupported CPU instructions or hangs on the iSH emulator. Alpine 3.18
-# has Python 3.11, Node.js 18.20.1 and npm 9.6.6, which run on iSH.
-ALPINE_BRANCH="v3.18"
-ALPINE_VERSION="3.18.9"
+# Alpine 3.14 is used on purpose: it is the base used by the iSH app itself.
+# Its Node.js 14.21.3 and npm 7.17.0 work on the iSH emulator. Newer Alpine
+# builds ship Node.js and Python versions that hit unsupported instructions or
+# hang in Node's async file system calls on iSH.
+ALPINE_BRANCH="v3.14"
+ALPINE_VERSION="3.14.9"
 ALPINE_FILE="alpine-minirootfs-${ALPINE_VERSION}-x86.tar.gz"
 ALPINE_URL="https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/releases/x86/${ALPINE_FILE}"
-ALPINE_SHA256="69ad7d42bb0a131d9be969e9ce928ae826d5c3538c25424d66ddc977fefeec9d"
+ALPINE_SHA256="04f1e46cdecc3e9a56e349b0da977d1675cc1029cb46d1aba9f18cb505b0432a"
 
 for bin in meson ninja curl; do
     if ! command -v "$bin" >/dev/null 2>&1; then
