@@ -27,6 +27,16 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Get the Python runtime (BeeWare Python-Apple-support)
+        run: |
+          set -euo pipefail
+          PY_TAG="3.15-b4"
+          curl -fsSL --retry 3 -o python-ios.tar.gz \
+            "https://github.com/beeware/Python-Apple-support/releases/download/${PY_TAG}/Python-3.15-iOS-support.b4.tar.gz"
+          echo "fe2838f5e2e896f0d6b51ca6489002c0f8890965f157de747b01d84d409eb126  python-ios.tar.gz" | shasum -a 256 -c -
+          tar xzf python-ios.tar.gz
+          test -f Python.xcframework/build/utils.sh
+
       - name: Generate the Xcode project from project.yml
         run: xcodegen generate
 
@@ -45,12 +55,36 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build
 
+      - name: Add the Python standard library and modules to the app
+        run: |
+          set -euo pipefail
+          APP="$PWD/build/Build/Products/Release-iphoneos/DeepSeekAgent.app"
+          test -d "$APP" || { echo "App not found at $APP"; find build -name '*.app' -maxdepth 6; exit 1; }
+          # The app is unsigned (SideStore signs it), so do not sign here.
+          # utils.sh calls /usr/bin/codesign for each module framework; remove that line.
+          sed -i '' '/\/usr\/bin\/codesign/d' Python.xcframework/build/utils.sh
+          export CODESIGNING_FOLDER_PATH="$APP"
+          export PROJECT_DIR="$PWD"
+          export EFFECTIVE_PLATFORM_NAME="-iphoneos"
+          export PLATFORM_FAMILY_NAME="iOS"
+          export PRODUCT_BUNDLE_IDENTIFIER="com.deepseekagent.app"
+          export ARCHS="arm64"
+          source Python.xcframework/build/utils.sh
+          install_python Python.xcframework
+          # Check the pieces the app needs at launch:
+          test -f "$APP/Frameworks/Python.framework/Python" || { echo "Missing Python.framework"; ls "$APP/Frameworks"; exit 1; }
+          test -f "$APP/python/lib/python3.15/os.py" || { echo "Missing Python stdlib"; exit 1; }
+          test -n "$(ls "$APP"/Frameworks/select.framework 2>/dev/null)" || { echo "Missing select module framework"; ls "$APP/Frameworks" | head -40; exit 1; }
+          test -f "$APP/bridge.py" || { echo "Missing bridge.py in app"; exit 1; }
+          du -sh "$APP" "$APP/python" "$APP/Frameworks"
+
       - name: Package the .ipa
         run: |
           APP="build/Build/Products/Release-iphoneos/DeepSeekAgent.app"
           test -d "$APP" || { echo "App not found at $APP"; find build -name '*.app' -maxdepth 6; exit 1; }
           # The scripts must be inside the app, or the agent will not load:
           for f in config parser deepseek main; do test -f "$APP/$f.js" || { echo "Missing $f.js in app"; exit 1; }; done
+          test -f "$APP/bridge.py" || { echo "Missing bridge.py in app"; exit 1; }
           rm -rf Payload DeepSeekAgent.ipa
           mkdir Payload
           cp -R "$APP" Payload/

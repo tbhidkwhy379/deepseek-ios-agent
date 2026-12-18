@@ -3,12 +3,16 @@ a ipa for DeepSeek to turn into a agent running on your phone.(credit Claude and
 
 ## Downloads
 
-Version 1.0.5 release: https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/tag/v1.0.5
+Version 1.0.6 release: https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/tag/v1.0.6
 
-- [DeepSeekAgent-1.0.5.ipa](https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.5/DeepSeekAgent-1.0.5.ipa) — the unsigned app file.
-- [deepseek-ios-agent-1.0.5-source.zip](https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.5/deepseek-ios-agent-1.0.5-source.zip) — the source code.
+- [DeepSeekAgent-1.0.6.ipa](https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.6/DeepSeekAgent-1.0.6.ipa) — the unsigned app file.
+- [deepseek-ios-agent-1.0.6-source.zip](https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.6/deepseek-ios-agent-1.0.6-source.zip) — the source code.
 
-Version 1.0.5 sends the same browser name (user agent) as real Safari on iOS 26 and newer. It also makes the blank-page check more reliable. Version 1.0.4 added a Copy report button to the crash report card.
+Version 1.0.6 has Python 3 inside the app. The app starts `bridge.py` by itself, so you do not need to start it by hand. The built-in bridge runs `/py` code (it can read and write files in the app's `workspace` folder).
+
+Some commands need the iSH app: `/linux`, `/node` and `/github` run in the iSH shell. To use them, open iSH and run `cd /workspace && python3 bridge.py`. The app uses the iSH bridge when it is on. Use the **Bridge?** button in the agent panel to see which bridge is active.
+
+Version 1.0.5 sends the same browser name (user agent) as real Safari on iOS 26 and newer.
 
 Older versions are still here: https://github.com/tbhidkwhy379/deepseek-ios-agent/releases
 
@@ -16,7 +20,7 @@ Older versions are still here: https://github.com/tbhidkwhy379/deepseek-ios-agen
 
 The IPA is unsigned, so you must sign it before you install it.
 
-1. Download `DeepSeekAgent-1.0.5.ipa` on your iPhone.
+1. Download `DeepSeekAgent-1.0.6.ipa` on your iPhone.
 2. Open SideStore and tap the **+** button.
 3. Pick the IPA file.
 4. SideStore signs the app with your Apple ID and installs it.

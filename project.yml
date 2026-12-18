@@ -20,6 +20,8 @@ targets:
     platform: iOS
     sources:
       - path: DeepSeekAgentApp.swift
+      - path: PythonBridge.m
+      - path: PythonBridge.h
       # The agent scripts are bundled as resources; the Swift code reads them at launch.
       - path: config.js
         buildPhase: resources
@@ -29,6 +31,15 @@ targets:
         buildPhase: resources
       - path: main.js
         buildPhase: resources
+      # bridge.py is bundled too: the app runs it with its own Python 3.
+      - path: bridge.py
+        buildPhase: resources
+    dependencies:
+      # Python 3 built for iOS. The build workflow downloads it into the
+      # project folder before xcodegen runs (it is not stored in git).
+      - framework: Python.xcframework
+        embed: true
+        codeSign: false
     settings:
       base:
         PRODUCT_NAME: DeepSeekAgent
@@ -36,9 +47,10 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.deepseekagent.app
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: NO
-        MARKETING_VERSION: "1.0.5"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "1.0.6"
+        CURRENT_PROJECT_VERSION: "7"
         TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_OBJC_BRIDGING_HEADER: PythonBridge.h
         # Build UNSIGNED: SideStore signs the app on your phone.
         CODE_SIGN_STYLE: Manual
         CODE_SIGNING_ALLOWED: "NO"

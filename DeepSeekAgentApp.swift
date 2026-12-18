@@ -38,9 +38,13 @@ import Darwin
 /// The page the app opens.
 let START_URL = URL(string: "https://chat.deepseek.com/")!
 
-/// Where bridge.py listens. KEEP IN SYNC with BRIDGE_URL in config.js.
+/// Where bridge.py listens in the iSH app. KEEP IN SYNC with BRIDGE_URL in config.js.
 /// 127.0.0.1 = this iPhone (bridge running inside the iSH app).
 let BRIDGE_URL = "http://127.0.0.1:8765"
+
+/// Where the in-app Python bridge listens (bridge.py started by this app with
+/// Python 3 built into the app; it runs /py code). KEEP IN SYNC with bridge.py.
+let INAPP_BRIDGE_URL = "http://127.0.0.1:8766"
 
 /// The only bridge addresses the web page may use (safety: a web page cannot
 /// make this app call anything else).
@@ -216,21 +220,171 @@ struct DeepSeekAgentApp: App {
 }
 
 // ----------------------------------------------------------------------------
-//  Receives {path, body} from the web page, calls bridge.py, returns its text.
+//  The in-app Python bridge
 // ----------------------------------------------------------------------------
-@MainActor
+//  iOS does not let an app start other programs, so the app carries its own
+//  Python 3 (BeeWare Python-Apple-support) and starts bridge.py inside itself.
+//  That in-app bridge answers on 127.0.0.1:8766 and runs /py code directly in
+//  this Python. The full shell (/linux, /node, /github) still needs bridge.py
+//  in the iSH app (127.0.0.1:8765).
+//
+//  The iSH bridge is always tried first. Python starts only when it is needed
+//  (the first time the iSH bridge does not answer), so a Python problem cannot
+//  break the app or the DeepSeek page.
+final class InAppBridge {
+    static let shared = InAppBridge()
+
+    private enum State { case idle, starting, ready, failed(String) }
+    private let lock = NSLock()
+    private var state: State = .idle
+    private var waiters: [(Bool, String?) -> Void] = []
+
+    /// Makes sure the in-app bridge is running. Calls completion on the main thread.
+    func ensureStarted(completion: @escaping (Bool, String?) -> Void) {
+        lock.lock()
+        switch state {
+        case .ready:
+            lock.unlock()
+            DispatchQueue.main.async { completion(true, nil) }
+        case .failed(let reason):
+            lock.unlock()
+            DispatchQueue.main.async { completion(false, reason) }
+        case .starting:
+            waiters.append(completion)
+            lock.unlock()
+        case .idle:
+            state = .starting
+            waiters.append(completion)
+            lock.unlock()
+            start()
+        }
+    }
+
+    /// Is the in-app bridge already running? (Does not start it.)
+    var isReady: Bool {
+        lock.lock(); defer { lock.unlock() }
+        if case .ready = state { return true }
+        return false
+    }
+
+    private func finish(_ ok: Bool, _ reason: String?) {
+        lock.lock()
+        guard case .starting = state else { lock.unlock(); return }
+        state = ok ? .ready : .failed(reason ?? "the in-app Python bridge did not start")
+        let list = waiters
+        waiters = []
+        lock.unlock()
+        DispatchQueue.main.async { for waiter in list { waiter(ok, reason) } }
+    }
+
+    private func start() {
+        guard let resources = Bundle.main.resourcePath else { finish(false, "no app resources"); return }
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.path ?? NSTemporaryDirectory()
+        let workspace = (docs as NSString).appendingPathComponent("workspace")
+        try? FileManager.default.createDirectory(atPath: workspace, withIntermediateDirectories: true)
+        let bridgePath = (resources as NSString).appendingPathComponent("bridge.py")
+        guard FileManager.default.fileExists(atPath: bridgePath) else {
+            finish(false, "bridge.py is missing in the app")
+            return
+        }
+        // Python runs on its own thread and serves HTTP until it stops.
+        Thread.detachNewThread { [weak self] in
+            let rc = zs_python_start(resources, workspace, 8766)
+            let raw = String(cString: zs_python_last_error())
+            let message = raw.isEmpty ? "Python stopped with code \(rc)" : raw
+            NSLog("DeepSeek Agent: in-app Python bridge stopped: %@", message)
+            self?.finish(false, message)
+        }
+        // Wait until the bridge answers (or about 12 seconds pass).
+        pollHealth(attemptsLeft: 40)
+    }
+
+    private func pollHealth(attemptsLeft: Int) {
+        lock.lock()
+        switch state {
+        case .ready, .failed:
+            lock.unlock()
+            return
+        default:
+            lock.unlock()
+        }
+        guard attemptsLeft > 0, let url = URL(string: INAPP_BRIDGE_URL + "/health") else {
+            finish(false, "the in-app Python bridge did not answer in time")
+            return
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 1.0
+        request.setValue("1", forHTTPHeaderField: "X-ZS-Agent")
+        URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
+            if error == nil, let data = data, let text = String(data: data, encoding: .utf8), text.contains("\"ok\"") {
+                self?.finish(true, nil)
+            } else {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
+                    self?.pollHealth(attemptsLeft: attemptsLeft - 1)
+                }
+            }
+        }.resume()
+    }
+}
+
+// ----------------------------------------------------------------------------
+//  Receives {path, body} from the web page, calls bridge.py, returns its text.
+//  (Called on the main thread; every reply goes back on the main thread.)
+// ----------------------------------------------------------------------------
 final class BridgeHandler: NSObject, WKScriptMessageHandlerWithReply {
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
         guard let dict = message.body as? [String: Any],
               let path = dict["path"] as? String,
-              ALLOWED_PATHS.contains(path),
-              let url = URL(string: BRIDGE_URL + path) else {
+              ALLOWED_PATHS.contains(path) else {
             replyHandler(nil, "bad bridge request")
             return
         }
         let body = dict["body"] as? [String: Any] ?? [:]
+        // 1. The iSH bridge (port 8765) has all tools: try it first.
+        send(path: path, body: body, baseURL: BRIDGE_URL) { [weak self] text, failure in
+            if failure == nil {
+                replyHandler(text, nil)
+                return
+            }
+            // 2. No iSH bridge: use the in-app Python bridge (port 8766).
+            if path == "/cancel" {
+                // Nothing to cancel in the app: do not start Python for this.
+                if InAppBridge.shared.isReady {
+                    self?.send(path: path, body: body, baseURL: INAPP_BRIDGE_URL) { text2, failure2 in
+                        if failure2 == nil { replyHandler(text2, nil) } else { replyHandler("nothing running", nil) }
+                    }
+                } else {
+                    replyHandler("nothing running", nil)
+                }
+                return
+            }
+            InAppBridge.shared.ensureStarted { [weak self] ok, reason in
+                guard ok else {
+                    let inApp = reason.map { " (in-app Python: \($0))" } ?? ""
+                    replyHandler(nil, (failure ?? "bridge unreachable") + inApp)
+                    return
+                }
+                self?.send(path: path, body: body, baseURL: INAPP_BRIDGE_URL) { text2, failure2 in
+                    if let failure2 = failure2 {
+                        replyHandler(nil, "bridge unreachable: \(failure2)")
+                    } else {
+                        replyHandler(text2, nil)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sends one request to a bridge. Calls completion on the main thread.
+    private func send(path: String, body: [String: Any], baseURL: String,
+                      completion: @escaping (String?, String?) -> Void) {
+        guard let url = URL(string: baseURL + path) else {
+            completion(nil, "bad bridge request")
+            return
+        }
         // Wait a bit longer than the command's own timeout (bridge.py enforces that one).
         let commandTimeout = (body["timeout"] as? NSNumber)?.doubleValue ?? 120
         var request = URLRequest(url: url)
@@ -247,11 +401,11 @@ final class BridgeHandler: NSObject, WKScriptMessageHandlerWithReply {
             // Newer iOS SDKs want the reply to be sent from the main thread.
             let text = String(decoding: data ?? Data(), as: UTF8.self)
             let failure = error.map { "bridge unreachable: \($0.localizedDescription)" }
-            Task { @MainActor in
+            DispatchQueue.main.async {
                 if let failure = failure {
-                    replyHandler(nil, failure)
+                    completion(nil, failure)
                 } else {
-                    replyHandler(text, nil)
+                    completion(text, nil)
                 }
             }
         }.resume()

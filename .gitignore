@@ -1,0 +1,5 @@
+# Downloaded by the build workflow (too big for git)
+Python.xcframework/
+python-ios.tar.gz
+build/
+__pycache__/

@@ -18,7 +18,12 @@
 #
 #  Start it:        cd /workspace && python3 bridge.py
 #  Stop it:         press Ctrl+C
-#  Quick test:      open  http://127.0.0.1:8765/health  in Safari
+#  Quick test:      open  http://127.0.0.1:8765/health in Safari
+#
+#  IN-APP MODE (iOS app only): the app has its own Python 3 and starts this
+#  file with ZS_EMBEDDED=1. Then it listens on 127.0.0.1:8766 and runs /py
+#  code inside the same Python (iOS does not allow starting other programs).
+#  /linux, /node and /github still need this file in the iSH app (port 8765).
 #
 #  Replaces the Roblox-Studio / MCP bridge of ZeroScript-Free v1.9.2 (GPL-3.0).
 #
@@ -42,9 +47,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # ----------------------------------------------------------------------------
 #  SETTINGS  (edit here, or set the environment variable of the same name)
 # ----------------------------------------------------------------------------
+EMBEDDED = os.environ.get("ZS_EMBEDDED") == "1"          # True = running inside the iOS app
 WORKSPACE = os.environ.get("ZS_WORKSPACE", "/workspace")  # where all work happens
 HOST = os.environ.get("ZS_HOST", "127.0.0.1")             # 127.0.0.1 = this device only
-PORT = int(os.environ.get("ZS_PORT", "8765"))             # must match BRIDGE_URL in config.js
+PORT = int(os.environ.get("ZS_PORT", "8766" if EMBEDDED else "8765"))  # 8765 = iSH, 8766 = in-app
 DEFAULT_TIMEOUT_S = int(os.environ.get("ZS_TIMEOUT", "120"))  # kill commands after this
 MAX_STREAM_CHARS = int(os.environ.get("ZS_MAX_OUT", "30000"))  # per stdout / stderr
 ALLOWED_ORIGINS = {"https://chat.deepseek.com"}           # web pages allowed to call us
@@ -294,9 +300,95 @@ def cmd_github(arg, timeout_s):
     return run_process(parts, WORKSPACE, github_env(), timeout_s)
 
 
+# ----------------------------------------------------------------------------
+#  IN-APP MODE: run /py code in this same Python (no subprocess on iOS)
+# ----------------------------------------------------------------------------
+_inapp = {"thread": None}
+
+
+def _inapp_worker(source, filename, argv, result):
+    """Runs the code and writes code/out/err into result."""
+    import io
+    import runpy
+    import traceback
+    buf_out = io.StringIO()
+    buf_err = io.StringIO()
+    old_argv, old_stdout, old_stderr = sys.argv, sys.stdout, sys.stderr
+    sys.argv = argv
+    sys.stdout, sys.stderr = buf_out, buf_err
+    code = 0
+    try:
+        if filename is None:
+            scope = {"__name__": "__main__", "__file__": "<pasted>"}
+            exec(compile(source, "<pasted>", "exec"), scope, scope)
+        else:
+            runpy.run_path(filename, run_name="__main__")
+    except SystemExit as exc:
+        if exc.code is None:
+            code = 0
+        elif isinstance(exc.code, int):
+            code = exc.code
+        else:
+            buf_err.write(str(exc.code) + "\n")
+            code = 1
+    except BaseException:                                 # noqa: BLE001
+        buf_err.write(traceback.format_exc())
+        code = 1
+    finally:
+        sys.argv, sys.stdout, sys.stderr = old_argv, old_stdout, old_stderr
+        result["code"], result["out"], result["err"] = code, buf_out.getvalue(), buf_err.getvalue()
+
+
+def cmd_py_inprocess(arg, timeout_s):
+    """/py inside the app: run pasted code or a file.py in this Python."""
+    if not arg.strip():
+        return error_result("/py needs code or a file name.", 2)
+    parts = looks_like_file(arg, (".py",))
+    if parts:
+        path = parts[0] if os.path.isabs(parts[0]) else os.path.join(WORKSPACE, parts[0])
+        if not os.path.isfile(path):
+            return error_result(f"file not found: {parts[0]} (looked in {WORKSPACE})", 2)
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                source = fh.read()
+        except OSError as exc:
+            return error_result(f"could not read {path}: {exc}", 2)
+        argv = [parts[0]] + parts[1:]
+        filename = path
+    else:
+        source = arg
+        argv = ["-"]
+        filename = None
+
+    previous = _inapp.get("thread")
+    if previous is not None and previous.is_alive():
+        return error_result("A previous /py command is still running in the app. "
+                            "Wait for it to finish.", 2)
+    if WORKSPACE not in sys.path:
+        sys.path.insert(0, WORKSPACE)
+
+    result = {}
+    worker = threading.Thread(target=_inapp_worker, args=(source, filename, argv, result), daemon=True)
+    _inapp["thread"] = worker
+    worker.start()
+    worker.join(timeout_s)
+    if worker.is_alive():
+        return error_result(f"timed out after {timeout_s}s. The code is still running inside the app "
+                            "and cannot be stopped. Use smaller code or a shorter loop.", 124)
+    return format_result(result.get("code", 1), result.get("out", ""), result.get("err", ""))
+
+
 def run_command(cmd, arg, timeout_s):
     cmd = (cmd or "").lower().strip().lstrip("/")
     arg = arg or ""
+    if EMBEDDED:
+        if cmd == "py":
+            return cmd_py_inprocess(arg, timeout_s)
+        return error_result(
+            f"/{cmd} is not available in the in-app Python bridge. Only /py works here. "
+            "Use /py to read and write files in the workspace, for example: "
+            "/py open('notes.txt', 'w').write('hello') or /py script.py. "
+            "/linux, /node and /github need bridge.py running in the iSH app.", 127)
     if cmd == "py":
         return cmd_script("python3", (".py",), arg, timeout_s)
     if cmd == "node":
@@ -311,7 +403,15 @@ def run_command(cmd, arg, timeout_s):
 # ----------------------------------------------------------------------------
 #  HTTP server
 # ----------------------------------------------------------------------------
+def inapp_tool_versions():
+    """Tools inside the app: only Python runs here (no subprocess on iOS)."""
+    version = "%d.%d.%d" % sys.version_info[:3]
+    return {"python3": "Python " + version + " (in-app)", "node": None, "git": None, "gh": None}
+
+
 def tool_versions():
+    if EMBEDDED:
+        return inapp_tool_versions()
     info = {}
     for name, flag in (("python3", "--version"), ("node", "--version"),
                        ("git", "--version"), ("gh", "--version")):
@@ -374,8 +474,12 @@ class Handler(BaseHTTPRequestHandler):
         if not (self._origin_ok() and self._host_ok()):
             return self._send(403, "forbidden")
         if self.path.split("?")[0] == "/health":
-            body = json.dumps({"ok": True, "workspace": WORKSPACE, "tools": tool_versions(),
-                               "github_token": bool(read_token())})
+            if EMBEDDED:
+                body = json.dumps({"ok": True, "mode": "in-app", "workspace": WORKSPACE,
+                                   "tools": inapp_tool_versions(), "github_token": False})
+            else:
+                body = json.dumps({"ok": True, "mode": "ish", "workspace": WORKSPACE, "tools": tool_versions(),
+                                   "github_token": bool(read_token())})
             return self._send(200, body, "application/json")
         return self._send(404, "not found")
 
@@ -428,8 +532,9 @@ def main():
         print(f"[bridge] cannot create {WORKSPACE} ({exc}); using {fallback} instead.")
         WORKSPACE = fallback
         os.makedirs(WORKSPACE, exist_ok=True)
-    ensure_askpass()
-    GIT_IDENTITY_FALLBACK = git_identity_missing()
+    if not EMBEDDED:
+        ensure_askpass()
+    GIT_IDENTITY_FALLBACK = False if EMBEDDED else git_identity_missing()
 
     try:
         server = ThreadingHTTPServer((HOST, PORT), Handler)
@@ -439,7 +544,7 @@ def main():
         sys.exit(1)
 
     print("=" * 60)
-    print(" DeepSeek Agent bridge is running")
+    print(" DeepSeek Agent bridge is running" + (" (in-app Python)" if EMBEDDED else ""))
     print(f"   address   : http://{HOST}:{PORT}   (test: /health)")
     print(f"   workspace : {WORKSPACE}")
     for name, ver in tool_versions().items():

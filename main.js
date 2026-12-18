@@ -280,9 +280,12 @@
       root.querySelector("#zs-health").addEventListener("click", async () => {
         const h = await bridgeHealth();
         if (!h.ok) return banner("err", "Bridge not reachable",
-          "Start bridge.py in iSH (python3 bridge.py) and keep iSH alive. " + (h.error || ""));
+          "The app's built-in Python bridge did not start: " + (h.error || "unknown error") +
+          "\nTo use the full shell, open the iSH app and run:  cd /workspace && python3 bridge.py");
+        const inApp = h.info.mode === "in-app";
         const t = h.info.tools || {};
-        toast(`Bridge OK · workspace ${h.info.workspace}\npython ${t.python3 ? "✓" : "✗"}  node ${t.node ? "✓" : "✗"}  git ${t.git ? "✓" : "✗"}  gh ${t.gh ? "✓" : "–"}\nGitHub token: ${h.info.github_token ? "found" : "none"}`);
+        const where = inApp ? "in-app Python (only /py)" : "iSH shell (all commands)";
+        toast(`Bridge OK · ${where} · workspace ${h.info.workspace}\npython ${t.python3 ? "✓" : "✗"}  node ${t.node ? "✓" : "✗"}  git ${t.git ? "✓" : "✗"}  gh ${t.gh ? "✓" : "–"}\nGitHub token: ${h.info.github_token ? "found" : "none"}`);
       });
       msgEl.addEventListener("click", () => { msgEl.hidden = true; });
       refresh();
@@ -891,8 +894,12 @@
       const h = await bridgeHealth();
       if (!h.ok) {
         ui.banner("err", "Bridge not reachable",
-          "Open the iSH app and run:  cd /workspace && python3 bridge.py\nKeep iSH running, then tap Start again.\n" + (h.error || ""));
+          "The app's built-in Python bridge did not start: " + (h.error || "unknown error") +
+          "\nTo use the full shell, open the iSH app and run:  cd /workspace && python3 bridge.py\nKeep iSH running, then tap Start again.");
         return;
+      }
+      if (h.info.mode === "in-app") {
+        ui.toast("Using the app's built-in Python (in-app bridge).\nOnly /py works. For /linux, /node and /github, open iSH and run:  cd /workspace && python3 bridge.py");
       }
       const mode = await P.ensureComposerReady("startup");
       if (!mode || !mode.ready) {
