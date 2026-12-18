@@ -228,7 +228,7 @@ final class LinuxRuntimeManager: ObservableObject {
         lines.append("fi")
         lines.append("if command -v python3 >/dev/null 2>&1; then")
         lines.append("  echo '[linux] Starting bridge.py on 127.0.0.1:8765…'")
-        lines.append("  exec python3 -c \"import base64;exec(compile(base64.b64decode('\(bridgeBase64)'),'bridge.py','exec'))\"")
+        lines.append("  exec python3 -c \"import base64,sys; print('[linux] Python', sys.version.split()[0], 'started', flush=True); exec(compile(base64.b64decode('\(bridgeBase64)'),'bridge.py','exec'))\"")
         lines.append("fi")
         lines.append("echo '[linux] python3 is not installed yet. Keep the app open and connected, then reopen it.'")
         lines.append("while true; do sleep 60; done")

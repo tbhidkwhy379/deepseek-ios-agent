@@ -452,6 +452,21 @@ def tool_versions():
     return info
 
 
+class BridgeHTTPServer(ThreadingHTTPServer):
+    """Local HTTP server that does not call socket.getfqdn().
+
+    HTTPServer.server_bind() calls getfqdn() for a reverse DNS name. Inside
+    embedded iSH that lookup can stall, so use the bind address as the name.
+    """
+
+    def server_bind(self):
+        import socketserver
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "ZSBridge/1.0"
 
@@ -637,6 +652,7 @@ def clear_workspace():
 # ----------------------------------------------------------------------------
 def main():
     global WORKSPACE, GIT_IDENTITY_FALLBACK
+    print("[bridge] starting local bridge…", flush=True)
     try:
         os.makedirs(WORKSPACE, exist_ok=True)
     except OSError as exc:
@@ -647,13 +663,16 @@ def main():
     if not EMBEDDED:
         ensure_askpass()
     GIT_IDENTITY_FALLBACK = False if EMBEDDED else git_identity_missing()
+    print(f"[bridge] workspace ready: {WORKSPACE}", flush=True)
 
     try:
-        server = ThreadingHTTPServer((HOST, PORT), Handler)
+        print(f"[bridge] binding {HOST}:{PORT}…", flush=True)
+        server = BridgeHTTPServer((HOST, PORT), Handler)
     except OSError as exc:
         print(f"[bridge] cannot listen on {HOST}:{PORT}: {exc}")
         print("         Is another bridge.py already running? Close it, or change PORT.")
         sys.exit(1)
+    print("[bridge] local server is listening", flush=True)
 
     print("=" * 60)
     print(" DeepSeek Agent bridge is running" + (" (in-app Python)" if EMBEDDED else ""))
