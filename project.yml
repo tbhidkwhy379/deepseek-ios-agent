@@ -51,6 +51,7 @@ targets:
         CURRENT_PROJECT_VERSION: "7"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_OBJC_BRIDGING_HEADER: PythonBridge.h
+        CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER: "NO"
         # Build UNSIGNED: SideStore signs the app on your phone.
         CODE_SIGN_STYLE: Manual
         CODE_SIGNING_ALLOWED: "NO"

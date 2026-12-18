@@ -61,8 +61,9 @@ jobs:
           APP="$PWD/build/Build/Products/Release-iphoneos/DeepSeekAgent.app"
           test -d "$APP" || { echo "App not found at $APP"; find build -name '*.app' -maxdepth 6; exit 1; }
           # The app is unsigned (SideStore signs it), so do not sign here.
-          # utils.sh calls /usr/bin/codesign for each module framework; remove that line.
-          sed -i '' '/\/usr\/bin\/codesign/d' Python.xcframework/build/utils.sh
+          # utils.sh signs each module framework with codesign; remove that line
+          # and the log line that uses the signing identity.
+          sed -i '' -e '/\/usr\/bin\/codesign/d' -e '/EXPANDED_CODE_SIGN_IDENTITY/d' Python.xcframework/build/utils.sh
           export CODESIGNING_FOLDER_PATH="$APP"
           export PROJECT_DIR="$PWD"
           export EFFECTIVE_PLATFORM_NAME="-iphoneos"
