@@ -37,6 +37,25 @@ jobs:
           tar xzf python-ios.tar.gz
           test -f Python.xcframework/build/utils.sh
 
+      - name: Set the app icon
+        run: |
+          set -euo pipefail
+          SRC=""
+          for f in app-icon.png app-icon.jpg app-icon.jpeg AppIcon.png logo.png; do
+            if [ -f "$f" ]; then SRC="$f"; break; fi
+          done
+          DEST="Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
+          if [ -n "$SRC" ]; then
+            echo "Using uploaded image $SRC as the app icon"
+            # Make a 1024x1024 image without transparency (iOS icons must be opaque).
+            sips -s format jpeg -s formatOptions 100 --resampleHeightWidthMax 1024 "$SRC" --out /tmp/app-icon.jpg >/dev/null
+            sips -s format png --padToHeightWidth 1024 1024 --padColor 0B1220 /tmp/app-icon.jpg --out "$DEST" >/dev/null
+          else
+            echo "No app-icon.png in the repository root; using the default icon"
+          fi
+          test -f "$DEST"
+          sips -g pixelWidth -g pixelHeight "$DEST"
+
       - name: Generate the Xcode project from project.yml
         run: xcodegen generate
 
@@ -86,6 +105,7 @@ jobs:
           # The scripts must be inside the app, or the agent will not load:
           for f in config parser deepseek main; do test -f "$APP/$f.js" || { echo "Missing $f.js in app"; exit 1; }; done
           test -f "$APP/bridge.py" || { echo "Missing bridge.py in app"; exit 1; }
+          test -f "$APP/Assets.car" || { echo "Missing app icon assets"; exit 1; }
           rm -rf Payload DeepSeekAgent.ipa
           mkdir Payload
           cp -R "$APP" Payload/

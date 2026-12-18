@@ -34,6 +34,10 @@ targets:
       # bridge.py is bundled too: the app runs it with its own Python 3.
       - path: bridge.py
         buildPhase: resources
+      # The app icon. The build workflow replaces AppIcon-1024.png with the
+      # image you upload as app-icon.png (see README).
+      - path: Assets.xcassets
+        buildPhase: resources
     dependencies:
       # Python 3 built for iOS. The build workflow downloads it into the
       # project folder before xcodegen runs (it is not stored in git).
@@ -47,8 +51,9 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.deepseekagent.app
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: NO
-        MARKETING_VERSION: "1.0.6"
-        CURRENT_PROJECT_VERSION: "7"
+        MARKETING_VERSION: "1.0.7"
+        CURRENT_PROJECT_VERSION: "8"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_OBJC_BRIDGING_HEADER: PythonBridge.h
         CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER: "NO"

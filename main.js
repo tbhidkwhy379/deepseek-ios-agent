@@ -83,6 +83,7 @@
     commandTimeoutS: CFG.COMMAND_TIMEOUT_S,
     maxResultChars: CFG.MAX_RESULT_CHARS,
     customInstructions: "",
+    backgroundMode: "off",
   };
   const SET = sanitizeSettings({ ...SET_DEFAULTS, ...lsGet(LS_SETTINGS, {}) });
   function sanitizeSettings(s) {
@@ -93,6 +94,7 @@
     };
     const min = num(s.delayMinS, 0, 120, SET_DEFAULTS.delayMinS);
     const max = Math.max(min, num(s.delayMaxS, 0, 120, SET_DEFAULTS.delayMaxS));
+    const backgroundMode = ["off", "audio", "location"].includes(s.backgroundMode) ? s.backgroundMode : "off";
     return {
       enabled: s.enabled !== false,
       autoCompact: num(s.autoCompact, 1, 200, SET_DEFAULTS.autoCompact),
@@ -101,6 +103,7 @@
       commandTimeoutS: num(s.commandTimeoutS, 5, 3600, SET_DEFAULTS.commandTimeoutS),
       maxResultChars: num(s.maxResultChars, 1000, 150000, SET_DEFAULTS.maxResultChars),
       customInstructions: String(s.customInstructions == null ? "" : s.customInstructions).slice(0, 4000),
+      backgroundMode,
     };
   }
   function applySettings() {
@@ -116,6 +119,23 @@
     lsSet(LS_SETTINGS, SET);
   }
   applySettings();
+
+  // True when the app was told to stay awake in the background. The agent then
+  // keeps working while the app is hidden instead of pausing.
+  function keepAwake() {
+    return SET.backgroundMode === "audio" || SET.backgroundMode === "location";
+  }
+
+  // ── Native app settings (background mode) ───────────────────────────────
+  const BG_LABELS = { off: "Off", audio: "Silent audio", location: "Location" };
+  function nativeHandler() {
+    return window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.zsNative;
+  }
+  async function nativeCall(payload) {
+    const h = nativeHandler();
+    if (!h) return null;
+    try { return await h.postMessage(payload); } catch { return null; }
+  }
 
   // ════════════════════════════════════════════════════════════════════════
   //  BRIDGE ACCESS  (iOS app: through Swift;  desktop browser: direct fetch)
@@ -150,16 +170,20 @@
   // ════════════════════════════════════════════════════════════════════════
   const ui = (() => {
     let root, pill, box, statusEl, countEl, msgEl, btnStart, btnStop, btnCompact, msgTimer = null;
+    let clampPos = () => {}, savePos = () => {};
 
     function css() {
       const s = document.createElement("style");
       s.textContent = `
       #zs-root{position:fixed;top:calc(env(safe-area-inset-top,0px) + 6px);right:6px;z-index:2147483647;
-        font:13px/1.35 -apple-system,system-ui,sans-serif;color:#f2f2f7;max-width:min(94vw,340px);}
+        width:min(94vw,340px);pointer-events:none;
+        font:13px/1.35 -apple-system,system-ui,sans-serif;color:#f2f2f7;}
       #zs-pill{float:right;background:#1c1c1ee6;border:1px solid #ffffff30;border-radius:18px;padding:6px 11px;
-        font-weight:600;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);}
+        font-weight:600;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+        pointer-events:auto;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;}
+      #zs-pill:active{cursor:grabbing}
       #zs-box{clear:both;margin-top:6px;background:#1c1c1ef2;border:1px solid #ffffff30;border-radius:14px;padding:10px;
-        backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 6px 24px #0007;}
+        backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 6px 24px #0007;pointer-events:auto;}
       #zs-box[hidden]{display:none}
       #zs-status{font-weight:600;margin-bottom:2px;word-break:break-word}
       #zs-count{opacity:.7;font-size:12px;margin-bottom:8px}
@@ -173,12 +197,13 @@
       #zs-settings[hidden]{display:none}
       #zs-settings label{display:flex;flex-direction:column;gap:2px;font-size:12px;opacity:.95}
       #zs-settings label.zs-check{flex-direction:row;align-items:center;gap:6px;font-size:13px;font-weight:600}
-      #zs-settings input[type=number],#zs-settings textarea{background:#2c2c2e;color:#fff;border:1px solid #ffffff30;
+      #zs-settings input[type=number],#zs-settings textarea,#zs-settings select{background:#2c2c2e;color:#fff;border:1px solid #ffffff30;
         border-radius:7px;padding:6px 8px;font:13px -apple-system,system-ui,sans-serif;width:100%;box-sizing:border-box}
       #zs-settings textarea{resize:vertical;min-height:54px}
       #zs-settings input[type=checkbox]{width:18px;height:18px;accent-color:#0a84ff}
       #zs-settings .zs-two{display:flex;gap:6px}
       #zs-settings .zs-two label{flex:1 1 0}
+      #zs-bg-note{font-size:11px;opacity:.65;line-height:1.3}
       #zs-msg{margin-top:8px;padding:8px;border-radius:9px;background:#2c2c2e;white-space:pre-wrap;word-break:break-word}
       #zs-msg[hidden]{display:none} #zs-msg.warn{background:#4a3410} #zs-msg.err{background:#4a1a18}
       #zs-msg b{display:block;margin-bottom:2px}`;
@@ -210,6 +235,14 @@
               <label>Pause min (s)<input type="number" id="zs-set-dmin" min="0" max="120" step="0.5"></label>
               <label>Pause max (s)<input type="number" id="zs-set-dmax" min="0" max="120" step="0.5"></label>
             </div>
+            <label>Run in background
+              <select id="zs-set-background">
+                <option value="off">Off</option>
+                <option value="audio">Silent audio</option>
+                <option value="location">Location</option>
+              </select>
+            </label>
+            <div id="zs-bg-note">Silent audio plays a quiet loop. Location uses the phone's location and shows a blue arrow. Both keep the agent running when you leave the app.</div>
             <label>Extra instructions (optional)<textarea id="zs-set-custom" rows="3" placeholder="Extra rules for the agent"></textarea></label>
             <div id="zs-set-actions">
               <button id="zs-set-save" class="zs-go">Save</button>
@@ -220,6 +253,7 @@
         </div>`;
       document.body.appendChild(root);
       pill = root.querySelector("#zs-pill"); box = root.querySelector("#zs-box");
+      pill.title = "Drag to move. Tap to open.";
       statusEl = root.querySelector("#zs-status"); countEl = root.querySelector("#zs-count");
       msgEl = root.querySelector("#zs-msg");
       btnStart = root.querySelector("#zs-start"); btnStop = root.querySelector("#zs-stop");
@@ -233,6 +267,8 @@
       const fMin = root.querySelector("#zs-set-dmin");
       const fMax = root.querySelector("#zs-set-dmax");
       const fCustom = root.querySelector("#zs-set-custom");
+      const fBackground = root.querySelector("#zs-set-background");
+      const bgNote = root.querySelector("#zs-bg-note");
       const fillSettings = () => {
         fEnabled.checked = SET.enabled;
         fCompact.value = SET.autoCompact;
@@ -241,7 +277,21 @@
         fMin.value = SET.delayMinS;
         fMax.value = SET.delayMaxS;
         fCustom.value = SET.customInstructions;
+        fBackground.value = SET.backgroundMode;
       };
+      // The background mode lives in the native app. Read it once at start.
+      if (!nativeHandler()) {
+        fBackground.disabled = true;
+        bgNote.textContent = "Background mode works in the iOS app only.";
+      } else {
+        nativeCall({ action: "getBackground" }).then((res) => {
+          if (res && res.mode && BG_LABELS[res.mode]) {
+            SET.backgroundMode = res.mode;
+            lsSet(LS_SETTINGS, SET);
+            fBackground.value = SET.backgroundMode;
+          }
+        });
+      }
       setBtn.addEventListener("click", () => {
         setPanel.hidden = !setPanel.hidden;
         if (!setPanel.hidden) fillSettings();
@@ -254,26 +304,107 @@
         syncSession();
         toast(SET.enabled ? "Agent turned on." : "Agent turned off.");
       });
-      root.querySelector("#zs-set-save").addEventListener("click", () => {
+      root.querySelector("#zs-set-save").addEventListener("click", async () => {
         SET.autoCompact = fCompact.value;
         SET.commandTimeoutS = fTimeout.value;
         SET.maxResultChars = fMaxChars.value;
         SET.delayMinS = fMin.value;
         SET.delayMaxS = fMax.value;
         SET.customInstructions = fCustom.value;
+        SET.backgroundMode = fBackground.value;
         saveSettings();
         fillSettings();
         refresh();
-        toast("Settings saved.");
+        const res = await nativeCall({ action: "setBackground", mode: SET.backgroundMode });
+        if (res) {
+          if (res.mode && BG_LABELS[res.mode]) {
+            SET.backgroundMode = res.mode;
+            saveSettings();
+            fillSettings();
+          }
+          toast(res.message || ("Background: " + BG_LABELS[SET.backgroundMode]));
+        } else {
+          toast("Settings saved.");
+        }
       });
-      root.querySelector("#zs-set-reset").addEventListener("click", () => {
+      root.querySelector("#zs-set-reset").addEventListener("click", async () => {
         Object.assign(SET, SET_DEFAULTS, { enabled: SET.enabled });
         saveSettings();
         fillSettings();
         refresh();
+        const res = await nativeCall({ action: "setBackground", mode: "off" });
+        if (res && res.mode) {
+          SET.backgroundMode = res.mode;
+          saveSettings();
+          fillSettings();
+        }
         toast("Settings reset to defaults.");
       });
-      pill.addEventListener("click", () => { box.hidden = !box.hidden; });
+      // Drag the panel by its pill. A tap still opens and closes the box.
+      clampPos = () => {
+        if (!root.style.left) return;
+        const r = root.getBoundingClientRect();
+        const maxX = Math.max(0, window.innerWidth - r.width);
+        const maxY = Math.max(0, window.innerHeight - r.height);
+        const left = Math.min(maxX, Math.max(0, parseFloat(root.style.left) || 0));
+        const top = Math.min(maxY, Math.max(0, parseFloat(root.style.top) || 0));
+        root.style.left = left + "px";
+        root.style.top = top + "px";
+      };
+      savePos = () => {
+        if (!root.style.left) return;
+        lsSet("zsAgent.uiPos", { left: parseFloat(root.style.left) || 0, top: parseFloat(root.style.top) || 0 });
+      };
+      const savedPos = lsGet("zsAgent.uiPos", null);
+      if (savedPos && Number.isFinite(savedPos.left) && Number.isFinite(savedPos.top)) {
+        root.style.left = savedPos.left + "px";
+        root.style.top = savedPos.top + "px";
+        root.style.right = "auto";
+        clampPos();
+      }
+      let drag = null, dragMoved = false, dragClearTimer = null;
+      pill.addEventListener("pointerdown", (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        const r = root.getBoundingClientRect();
+        drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, left: r.left, top: r.top, moved: false };
+        root.style.left = r.left + "px";
+        root.style.top = r.top + "px";
+        root.style.right = "auto";
+        try { pill.setPointerCapture(e.pointerId); } catch {}
+      });
+      pill.addEventListener("pointermove", (e) => {
+        if (!drag || e.pointerId !== drag.id) return;
+        const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+        if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+        drag.moved = true;
+        const r = root.getBoundingClientRect();
+        const maxX = Math.max(0, window.innerWidth - r.width);
+        const maxY = Math.max(0, window.innerHeight - r.height);
+        root.style.left = Math.min(maxX, Math.max(0, drag.left + dx)) + "px";
+        root.style.top = Math.min(maxY, Math.max(0, drag.top + dy)) + "px";
+      });
+      const endDrag = (e) => {
+        if (!drag || (e && e.pointerId !== drag.id)) return;
+        const wasMoved = drag.moved;
+        drag = null;
+        if (wasMoved) {
+          dragMoved = true;
+          clearTimeout(dragClearTimer);
+          dragClearTimer = setTimeout(() => { dragMoved = false; }, 120);
+          clampPos();
+          savePos();
+        }
+        try { pill.releasePointerCapture(e.pointerId); } catch {}
+      };
+      pill.addEventListener("pointerup", endDrag);
+      pill.addEventListener("pointercancel", endDrag);
+      pill.addEventListener("click", (e) => {
+        if (dragMoved) { e.preventDefault(); e.stopPropagation(); return; }
+        box.hidden = !box.hidden;
+        if (!box.hidden) { clampPos(); savePos(); }
+      });
+      window.addEventListener("resize", clampPos);
+      window.addEventListener("orientationchange", () => setTimeout(clampPos, 250));
       btnStart.addEventListener("click", () => startSession());
       btnStop.addEventListener("click", () => stopLoop());
       btnCompact.addEventListener("click", () => manualCompact());
@@ -299,6 +430,7 @@
       msgEl.appendChild(document.createTextNode(text || ""));
       msgEl.hidden = false;
       box.hidden = false;
+      clampPos();
       clearTimeout(msgTimer);
       if (ms) msgTimer = setTimeout(() => { msgEl.hidden = true; }, ms);
     }
@@ -342,7 +474,7 @@
   // resuming after an hour must work. Returns false only if the user stopped.
   // Event-driven (visibilitychange) because timers are throttled when hidden.
   async function waitVisible() {
-    if (!document.hidden || A.stop) return !A.stop;
+    if (!document.hidden || A.stop || keepAwake()) return !A.stop;
     setStatus("Paused (app in background)…");
     await new Promise((resolve) => {
       const done = () => { document.removeEventListener("visibilitychange", onVis); clearInterval(iv); resolve(); };
@@ -370,7 +502,7 @@
     const end = Date.now() + ms;
     while (Date.now() < end) {
       if (A.stop) return false;
-      if (document.hidden) { if (!(await waitVisible())) return false; continue; }
+      if (document.hidden && !keepAwake()) { if (!(await waitVisible())) return false; continue; }
       setStatus(`${label} in ${Math.max(1, Math.ceil((end - Date.now()) / 1000))}s…`);
       await sleep(250);
     }
@@ -408,8 +540,9 @@
       let tries = 0, messageSent = false;
       while (!messageSent && !landed() && tries < 4 && !A.stop) {
         // NEVER type while the app is hidden: background rendering is unreliable
-        // and caused duplicate sends in the original project.
-        if (document.hidden) { if (!(await waitVisible()) || A.stop) break; }
+        // and caused duplicate sends in the original project. Skip this when a
+        // background mode keeps the app awake.
+        if (document.hidden && !keepAwake()) { if (!(await waitVisible()) || A.stop) break; }
         await P.typeAndSend(text);
         // The site clears the textarea once the send is accepted (fast signal).
         await waitFor(() => {
@@ -462,8 +595,9 @@
     while (Date.now() - lastActiveAt < TIMEOUT) {
       if (A.stop) return { kind: "stopped" };
 
-      // Never let a deadline expire while the app is in the background.
-      if (document.hidden) {
+      // Never let a deadline expire while the app is in the background,
+      // unless a background mode keeps the app running.
+      if (document.hidden && !keepAwake()) {
         const parked = await parkHidden();
         if (A.stop) return { kind: "stopped" };
         if (parked) {
@@ -727,7 +861,7 @@
     diag("loop.start", { base });
     try {
       while (!A.stop) {
-        if (document.hidden && !A.stop) { if (!(await waitVisible()) || A.stop) break; }
+        if (document.hidden && !keepAwake() && !A.stop) { if (!(await waitVisible()) || A.stop) break; }
         setStatus(A.compactPending ? "Waiting for the summary…" : "Waiting for DeepSeek…");
         const res = await waitForResponse(base);
         diag("response", { kind: res.kind });
