@@ -13,6 +13,7 @@
 //    the local bridge (which uses it for /github and hides it from output).
 // =============================================================================
 import Foundation
+import Combine
 import Security
 
 // ---------------------------------------------------------------------------
