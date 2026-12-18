@@ -281,6 +281,9 @@ final class LinuxRuntimeManager: ObservableObject {
     }
 
     private func appendLogOnMain(_ text: String) {
+        // Also send boot messages to the system log so simulator tests and
+        // device diagnostics can see them without opening the settings panel.
+        NSLog("[linux] %@", text)
         log += text
         if log.count > maxLogCharacters {
             log = String(log.suffix(maxLogCharacters))
