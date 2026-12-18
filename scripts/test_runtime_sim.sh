@@ -56,12 +56,12 @@ dump_logs() {
 }
 
 ready=0
-for i in $(seq 1 360); do
+for i in $(seq 1 90); do
     if curl -fsS --max-time 2 "$HEALTH_URL" -o /tmp/sim-health.json 2>/dev/null; then
         ready=1
         break
     fi
-    if (( i % 30 == 0 )); then
+    if (( i % 15 == 0 )); then
         echo "Still waiting for the embedded Linux bridge… (${i} polls, $((i * 2)) s)"
         xcrun simctl spawn "$UDID" log show --last 20s --style compact \
             --predicate 'process == "DeepSeekAgent"' 2>/dev/null | tail -n 10 || true
