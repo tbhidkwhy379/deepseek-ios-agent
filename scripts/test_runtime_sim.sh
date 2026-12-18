@@ -50,9 +50,12 @@ echo "Launching $BUNDLE_ID on simulator…"
 xcrun simctl launch "$UDID" "$BUNDLE_ID"
 
 dump_logs() {
+    echo "---- embedded Linux console lines ----"
+    xcrun simctl spawn "$UDID" log show --last 15m --style compact \
+        --predicate 'process == "DeepSeekAgent"' 2>/dev/null | grep -F '[linux]' | tail -n 100 || true
     echo "---- recent DeepSeekAgent simulator logs ----"
     xcrun simctl spawn "$UDID" log show --last 15m --style compact \
-        --predicate 'process == "DeepSeekAgent"' 2>/dev/null | tail -n 160 || true
+        --predicate 'process == "DeepSeekAgent"' 2>/dev/null | tail -n 40 || true
 }
 
 ready=0
@@ -64,7 +67,7 @@ for i in $(seq 1 240); do
     if (( i % 30 == 0 )); then
         echo "Still waiting for the embedded Linux bridge… (${i} polls, $((i * 2)) s)"
         xcrun simctl spawn "$UDID" log show --last 20s --style compact \
-            --predicate 'process == "DeepSeekAgent"' 2>/dev/null | tail -n 10 || true
+            --predicate 'process == "DeepSeekAgent"' 2>/dev/null | grep -F '[linux]' | tail -n 5 || true
     fi
     sleep 2
 done
