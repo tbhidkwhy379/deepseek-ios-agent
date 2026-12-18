@@ -13,7 +13,6 @@
 #import "ISHHost.h"
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
-#include <Block.h>
 #include <resolv.h>
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -64,12 +63,8 @@ BOOL zs_ish_is_running(void) {
 
 /// Copies a block to the heap (the header is plain C, so use Block_copy).
 static void zs_store_log_handler(void (^handler)(NSString *)) {
-    if (zs_log_handler != nil) {
-        Block_release(zs_log_handler);
-        zs_log_handler = nil;
-    }
+    zs_log_handler = [handler copy];
     if (handler != nil) {
-        zs_log_handler = Block_copy(handler);
         NSString *old = nil;
         if (zs_console_lock != nil) {
             [zs_console_lock lock];
@@ -89,13 +84,7 @@ void zs_ish_set_log_handler(void (^handler)(NSString *text)) {
 }
 
 void zs_ish_set_exit_handler(void (^handler)(int code)) {
-    if (zs_exit_handler != nil) {
-        Block_release(zs_exit_handler);
-        zs_exit_handler = nil;
-    }
-    if (handler != nil) {
-        zs_exit_handler = Block_copy(handler);
-    }
+    zs_exit_handler = [handler copy];
 }
 
 /// Sends console text to the Swift log (always on the main queue).
@@ -118,14 +107,10 @@ static void zs_emit(NSString *text) {
     }
     [zs_console_lock unlock];
 
-    void (^handler)(NSString *) = nil;
-    if (zs_log_handler != nil) {
-        handler = Block_copy(zs_log_handler);
-    }
+    void (^handler)(NSString *) = zs_log_handler;
     if (handler != nil) {
         dispatch_async(dispatch_get_main_queue(), ^{
             handler(text);
-            Block_release(handler);
         });
     }
 }
@@ -182,14 +167,10 @@ static void zs_exit_callback(struct task *task, int code) {
     }
     zs_running = NO;
     zs_emit([NSString stringWithFormat:@"\n[linux] init process ended (code %d)\n", code]);
-    void (^handler)(int) = nil;
-    if (zs_exit_handler != nil) {
-        handler = Block_copy(zs_exit_handler);
-    }
+    void (^handler)(int) = zs_exit_handler;
     if (handler != nil) {
         dispatch_async(dispatch_get_main_queue(), ^{
             handler(code);
-            Block_release(handler);
         });
     }
 }
@@ -245,7 +226,6 @@ static void zs_configure_dns(void) {
 /// Packs C strings into the contiguous memory layout used by do_execve().
 /// The result ends with two NUL bytes (one for the last string, one extra).
 static char *zs_pack_strings(NSArray<NSString *> *strings, size_t *outSize) {
-    NSUInteger count = strings.count;
     size_t size = 1;
     for (NSString *string in strings) {
         size += strlen(string.UTF8String) + 1;
