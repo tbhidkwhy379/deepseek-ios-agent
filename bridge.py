@@ -33,7 +33,9 @@
 #  ordinary web pages cannot send. Do NOT change HOST to 0.0.0.0 on a network
 #  you do not fully trust.
 # =============================================================================
+import base64
 import json
+import mimetypes
 import os
 import re
 import shlex
@@ -53,6 +55,7 @@ HOST = os.environ.get("ZS_HOST", "127.0.0.1")             # 127.0.0.1 = this dev
 PORT = int(os.environ.get("ZS_PORT", "8766" if EMBEDDED else "8765"))  # 8765 = iSH, 8766 = in-app
 DEFAULT_TIMEOUT_S = int(os.environ.get("ZS_TIMEOUT", "120"))  # kill commands after this
 MAX_STREAM_CHARS = int(os.environ.get("ZS_MAX_OUT", "30000"))  # per stdout / stderr
+MAX_FILE_BYTES = int(os.environ.get("ZS_MAX_FILE_BYTES", str(8 * 1024 * 1024)))  # /file limit
 ALLOWED_ORIGINS = {"https://chat.deepseek.com"}           # web pages allowed to call us
 # GitHub token for `git push` / `gh`: put it in the env var GITHUB_TOKEN, or in
 # a file whose path is below (the file is NOT inside /workspace, so it is never
@@ -502,6 +505,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, "cancelled")
             return self._send(200, "nothing running")
 
+        if path == "/file":
+            return self._send(200, file_payload(payload.get("path", "")), "application/json")
+
+        if path == "/clear":
+            if EMBEDDED:
+                previous = _inapp.get("thread")
+                if previous is not None and previous.is_alive():
+                    return self._send(409, "A /py command is still running. Wait for it to finish first.")
+            with _run_lock:
+                removed, err = clear_workspace()
+            if err:
+                return self._send(500, err)
+            print(f"[bridge] cleared {removed} item(s) from {WORKSPACE}", flush=True)
+            return self._send(200, f"Cleared {removed} item(s) from {WORKSPACE}")
+
         if path == "/run":
             cmd = str(payload.get("cmd", ""))
             arg = str(payload.get("arg", ""))
@@ -518,6 +536,67 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, result)
 
         return self._send(404, "not found")
+
+
+# ----------------------------------------------------------------------------
+#  /file and /clear helpers (used by the agent's file and clear buttons)
+# ----------------------------------------------------------------------------
+def workspace_file(path_text):
+    """Returns (real_path, error) for a file inside WORKSPACE. No path escape."""
+    rel = str(path_text or "").strip()
+    if not rel or "\x00" in rel:
+        return None, "missing file path"
+    root = os.path.realpath(WORKSPACE)
+    candidate = rel if os.path.isabs(rel) else os.path.join(root, rel)
+    real = os.path.realpath(candidate)
+    try:
+        inside = os.path.commonpath([root, real]) == root
+    except ValueError:
+        inside = False
+    if not inside:
+        return None, f"path is outside the workspace: {rel}"
+    if not os.path.isfile(real):
+        return None, f"file not found: {rel}"
+    return real, None
+
+
+def file_payload(path_text):
+    """Returns JSON text with one workspace file as base64 (for attachments)."""
+    real, err = workspace_file(path_text)
+    if err:
+        return json.dumps({"ok": False, "error": err})
+    try:
+        size = os.path.getsize(real)
+        if size > MAX_FILE_BYTES:
+            return json.dumps({"ok": False, "error": f"file is too big ({size} bytes). "
+                               f"Send a file under {MAX_FILE_BYTES} bytes, or split it."})
+        with open(real, "rb") as fh:
+            raw = fh.read()
+    except OSError as exc:
+        return json.dumps({"ok": False, "error": f"could not read {path_text}: {exc}"})
+    mime = mimetypes.guess_type(real)[0] or "application/octet-stream"
+    return json.dumps({"ok": True, "name": os.path.basename(real), "size": len(raw),
+                       "mime": mime, "data": base64.b64encode(raw).decode("ascii")})
+
+
+def clear_workspace():
+    """Deletes every file and folder inside WORKSPACE. Returns (removed, error)."""
+    removed = 0
+    try:
+        names = os.listdir(WORKSPACE)
+    except OSError as exc:
+        return 0, f"could not read the workspace: {exc}"
+    for name in names:
+        path = os.path.join(WORKSPACE, name)
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+            removed += 1
+        except OSError as exc:
+            return removed, f"could not remove {name}: {exc}"
+    return removed, None
 
 
 # ----------------------------------------------------------------------------

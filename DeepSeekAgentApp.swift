@@ -50,7 +50,7 @@ let INAPP_BRIDGE_URL = "http://127.0.0.1:8766"
 
 /// The only bridge addresses the web page may use (safety: a web page cannot
 /// make this app call anything else).
-let ALLOWED_PATHS: Set<String> = ["/run", "/cancel", "/health"]
+let ALLOWED_PATHS: Set<String> = ["/run", "/cancel", "/health", "/file", "/clear"]
 
 /// The agent scripts, injected in THIS order (each is a file in the app bundle).
 let SCRIPT_FILES = ["config", "parser", "deepseek", "main"]

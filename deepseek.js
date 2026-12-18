@@ -48,6 +48,7 @@ const ZSProvider = (() => {
     generating: ".ds-loading",
     sendBtn: ".ds-button--primary",
     stopBtn: ".ds-button--primary",
+    fileInput: 'input[type="file"]',
     // surfaces where DeepSeek shows errors / limit modals / toasts
     errorSurfaces:
       '[class*="ds-toast"],[class*="toast"],[class*="error"],[class*="alert"],' +
@@ -629,6 +630,61 @@ const ZSProvider = (() => {
     if (isStopBtn(b)) try { b.click(); } catch {}
   }
 
+  // ── File attachments ──────────────────────────────────────────────────────
+  // Find the composer's hidden <input type=file>. DeepSeek uploads the files
+  // when the input gets a "change" event, just like a normal file picker.
+  function findFileInput() {
+    const all = [...document.querySelectorAll(S.fileInput)].filter((el) => !el.closest("#zs-root"));
+    if (!all.length) return null;
+    const ed = getEditor();
+    let scope = ed ? (ed.closest("form") || ed.parentElement) : null;
+    for (let i = 0; scope && i < 8; i++, scope = scope.parentElement) {
+      const near = [...scope.querySelectorAll(S.fileInput)].find((el) => !el.closest("#zs-root"));
+      if (near) return near;
+    }
+    return all[0];
+  }
+
+  function base64Bytes(b64) {
+    const bin = atob(String(b64 || ""));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  // Attach files = [{ name, mime, data(base64) }, ...] to the next message.
+  async function attachFiles(files) {
+    if (!files || !files.length) return { ok: true, attached: 0 };
+    let input = findFileInput();
+    if (!input) {
+      // Some DeepSeek builds create the file input only after the attach button is clicked.
+      const btn = [...document.querySelectorAll("button,[role=button]")].find((b) =>
+        !b.closest("#zs-root") && b.offsetParent !== null &&
+        /upload|attach|file|上传|文件/i.test((b.getAttribute("aria-label") || "") + " " +
+          (b.getAttribute("title") || "") + " " + (b.innerText || "")));
+      if (btn) { try { btn.click(); } catch {} await sleep(300); input = findFileInput(); }
+    }
+    if (!input) return { ok: false, error: "DeepSeek's file upload control was not found on this page." };
+    const dt = new DataTransfer();
+    let total = 0;
+    try {
+      for (const f of files) {
+        const bytes = base64Bytes(f.data);
+        total += bytes.length;
+        dt.items.add(new File([bytes], f.name, { type: f.mime || "application/octet-stream" }));
+      }
+      input.files = dt.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e) };
+    }
+    // Let DeepSeek upload and parse the files before the message is sent.
+    await sleep(1500 + files.length * 500 + Math.min(6000, Math.ceil(total / 200000) * 300));
+    const ed = getEditor();
+    if (ed) { try { ed.focus(); } catch {} }
+    return { ok: true, attached: files.length };
+  }
+
   // ── Error / limit detection (site chrome only, never model output) ───────
   function scanError() {
     try {
@@ -802,7 +858,7 @@ const ZSProvider = (() => {
     readReplyText, streamLen, snapshot,
     // composer / state
     getEditor, editorText, chatIsEmpty, isFreshChat,
-    setInputLock, typeAndSend, stopGeneration,
+    setInputLock, typeAndSend, stopGeneration, attachFiles,
     isGenerating, isBusyNow, isHardGenerating, genDebug,
     enforceComposer, ensureComposerReady, ensureDeepThinkOn,
     turnHalted, findContinueBtn, clickContinueBtn,

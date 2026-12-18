@@ -43,7 +43,11 @@ const ZS = (() => {
 
   // The slash commands the agent understands. To add a new one you also need
   // to handle it in bridge.py (and describe it in the system prompt below).
-  const COMMANDS = ["py", "node", "linux", "github", "compact"];
+  const COMMANDS = ["py", "node", "linux", "github", "file", "compact"];
+
+  // The model writes this on its own line after a command block. As soon as
+  // the agent sees it, it clicks DeepSeek's Stop button to end the reply.
+  const END_MARKER = "|~|";
 
   // ── 2. SYSTEM PROMPT (sent as the very first message of every session) ────
   // `carry` (optional) = summary carried over from a previous chat.
@@ -63,7 +67,8 @@ Write exactly ONE command block per reply, inside a fenced code block, like this
 
 Rules for the block:
 - The first line after ###ZS### is the slash command. Everything after it (the rest of that line AND any further lines) is the command's argument. Multi-line code is allowed.
-- ONE block per reply. Write a short sentence of intent before it if you like, then STOP. Never write anything after ###END_ZS###, never guess the result, never write a second block. Wait for the result message.
+- ONE block per reply. Write a short sentence of intent before it if you like. After the closing code fence of the block, write |~| on its own line and write nothing else. Never guess the result and never write a second block. Wait for the result message.
+- The agent clicks DeepSeek's Stop button as soon as it sees |~|, so put |~| right after the block to end your reply cleanly. Every reply with a command block must end with |~|.
 - Always keep the ###ZS### and ###END_ZS### markers on their own lines, inside the code fence.
 - Do not use any built-in tools, code interpreters, DSML/tool-call tags or web search. Only this block format works.
 
@@ -77,9 +82,12 @@ THE COMMANDS
                                   /github git commit -m "Add feature"
                                   /github git push
                                   /github gh run list
+/file <path> [more paths]         Sends files from /workspace to the user as real file attachments in this chat, not as pasted text. Use it when the user asks for a file or when a file is the answer. Paths are relative to /workspace. Put one path per line when there is more than one, and keep each file under 8 MB. Example: /file app.py
 /compact <summary>                Starts a FRESH chat that continues the work. Put a concise but complete state summary after the command: the goal, what is done, which files exist in /workspace and what they do, what is failing, and the exact next steps. Files on disk are never lost, only this chat's memory.
 
-Every result comes back in this shape:
+Every command result comes back starting with "Result:" in this shape:
+Result:
+Command: /linux ls -la
 [EXIT_CODE]
 <number, 0 = success>
 [STDOUT]
@@ -87,10 +95,13 @@ Every result comes back in this shape:
 [STDERR]
 <error output>
 
+For /file, the result says which files were attached to the chat. The files arrive as attachments, so do not paste their full contents as text.
+
 WORKING STYLE
 - Work in small steps: look first (ls, cat, git status), change, then run/test to verify.
 - Create and edit files with /linux (for example: cat > file <<'EOF' ... EOF) or with /py or /node code that writes the file. Prefer writing complete files over fragile patches.
 - If a command fails, read STDERR, fix the cause, and try again. Do not repeat the identical failing command.
+- When the user asks for a file (code, document, image, archive), create it in /workspace and send it with /file <path> as an attachment instead of pasting the whole file as text.
 - Keep /workspace tidy. Commit to git at sensible points when the user wants it.
 - When the task is finished, reply in plain text with NO command block and summarize what you did.
 - The conversation may be restarted with /compact from time to time. Trust the files on disk.
@@ -110,7 +121,7 @@ WORKING STYLE
     parseError: (reason) => {
       const notes = {
         malformed:
-          "ERROR: a command block was found but its first line was not a valid command. The first line after ###ZS### must start with one of: /py /node /linux /github /compact. Rewrite it and retry.",
+          "ERROR: a command block was found but its first line was not a valid command. The first line after ###ZS### must start with one of: /py /node /linux /github /file /compact. Rewrite it and retry.",
         unclosed:
           "ERROR: your command block was cut off - the closing ###END_ZS### marker never appeared, so nothing ran. Rewrite the WHOLE block in one piece (keep it shorter or split the work into smaller steps).",
         empty:
@@ -162,8 +173,8 @@ WORKING STYLE
   function formatResult(call, bridgeText) {
     const shown = clip(bridgeText, CONFIG.MAX_RESULT_CHARS);
     const first = (call.arg || "").split("\n")[0].slice(0, 80);
-    return `Output of '/${call.cmd} ${first}${(call.arg || "").includes("\n") || first.length >= 80 ? " ..." : ""}':\n${shown}`;
+    return `Result:\nCommand: /${call.cmd} ${first}${(call.arg || "").includes("\n") || first.length >= 80 ? " ..." : ""}\n${shown}`;
   }
 
-  return { CONFIG, COMMANDS, FEEDBACK, buildSystemPrompt, formatResult, clip };
+  return { CONFIG, COMMANDS, END_MARKER, FEEDBACK, buildSystemPrompt, formatResult, clip };
 })();

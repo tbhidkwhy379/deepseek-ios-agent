@@ -126,6 +126,27 @@
     return SET.backgroundMode === "audio" || SET.backgroundMode === "location";
   }
 
+  // ── Reply end marker ──────────────────────────────────────────────────────
+  // The prompt tells the model to write |~| on its own line after a command
+  // block. When the reply ends with it, we click DeepSeek's Stop button so the
+  // reply ends at once, and use the text before the marker.
+  const END_MARKER = ZS.END_MARKER || "|~|";
+  function hasEndMarker(text) {
+    const t = String(text || "").replace(/\r/g, "").trimEnd();
+    if (!t.endsWith(END_MARKER)) return false;
+    const before = t.slice(0, -END_MARKER.length);
+    if (!ZSParse.hasToolSignature(before)) return true;   // no block: plain answer
+    // With a command block, the marker must come after the block's END marker.
+    const starts = [...before.matchAll(/###\s*ZS\s*###/gi)].map((m) => m.index);
+    const ends = [...before.matchAll(/###\s*END[_\-\s]?ZS\s*###/gi)].map((m) => m.index);
+    return starts.length > 0 && ends.length > 0 && ends[ends.length - 1] > starts[starts.length - 1];
+  }
+  function stripEndMarker(text) {
+    const t = String(text || "").replace(/\r/g, "").trimEnd();
+    if (!t.endsWith(END_MARKER)) return t;
+    return t.slice(0, -END_MARKER.length).trimEnd();
+  }
+
   // ── Native app settings (background mode) ───────────────────────────────
   const BG_LABELS = { off: "Off", audio: "Silent audio", location: "Location" };
   function nativeHandler() {
@@ -204,6 +225,8 @@
       #zs-settings .zs-two{display:flex;gap:6px}
       #zs-settings .zs-two label{flex:1 1 0}
       #zs-bg-note{font-size:11px;opacity:.65;line-height:1.3}
+      #zs-clear-files{background:#ff453a;color:#fff;border:0;border-radius:9px;padding:8px 10px;font:600 13px -apple-system,system-ui,sans-serif}
+      #zs-clear-files:disabled{opacity:.4}
       #zs-msg{margin-top:8px;padding:8px;border-radius:9px;background:#2c2c2e;white-space:pre-wrap;word-break:break-word}
       #zs-msg[hidden]{display:none} #zs-msg.warn{background:#4a3410} #zs-msg.err{background:#4a1a18}
       #zs-msg b{display:block;margin-bottom:2px}`;
@@ -248,6 +271,7 @@
               <button id="zs-set-save" class="zs-go">Save</button>
               <button id="zs-set-reset">Reset</button>
             </div>
+            <button id="zs-clear-files">Clear all files</button>
           </div>
           <div id="zs-msg" hidden></div>
         </div>`;
@@ -339,6 +363,34 @@
           fillSettings();
         }
         toast("Settings reset to defaults.");
+      });
+      // Clear all files: first tap arms it, second tap deletes (no JS confirm,
+      // because WKWebView does not show confirm() without extra delegate code).
+      const clearBtn = root.querySelector("#zs-clear-files");
+      let clearArmed = 0;
+      clearBtn.addEventListener("click", async () => {
+        if (A.running || A.starting || A.compacting) {
+          toast("Stop the agent before clearing files.");
+          return;
+        }
+        if (Date.now() - clearArmed > 4000) {
+          clearArmed = Date.now();
+          clearBtn.textContent = "Tap again to delete all files";
+          setTimeout(() => { if (Date.now() - clearArmed >= 3900) clearBtn.textContent = "Clear all files"; }, 4000);
+          return;
+        }
+        clearArmed = 0;
+        clearBtn.disabled = true;
+        clearBtn.textContent = "Clearing…";
+        try {
+          const out = await bridgeCall("/clear", {});
+          toast(String(out || "Files cleared."));
+        } catch (e) {
+          toast("Could not clear files: " + String((e && e.message) || e));
+        } finally {
+          clearBtn.disabled = false;
+          clearBtn.textContent = "Clear all files";
+        }
       });
       // Drag the panel by its pill. A tap still opens and closes the box.
       clampPos = () => {
@@ -580,6 +632,25 @@
   //   {kind:"parse_error", reason, item}   a block that cannot run
   //   {kind:"text", text, item}            a normal answer (no command)
   //   {kind:"truncated"|"empty"|"timeout"|"stopped"|"context_limit"|"too_long"|"no_editor"}
+  function classifyReply(r, item) {
+    if (ZSParse.hasToolSignature(r)) {
+      const parsed = ZSParse.parseBlocks(r);
+      if (parsed.open) {
+        // Block never closed. A site "Continue" button => it was truncated.
+        if (P.findContinueBtn()) return { kind: "truncated", text: r, item };
+        return { kind: "parse_error", reason: "unclosed", item };
+      }
+      if (parsed.calls.length) return { kind: "tool", calls: parsed.calls, errors: parsed.errors, item };
+      if (parsed.errors.length) return { kind: "parse_error", reason: parsed.errors[0], item };
+    }
+    // DeepSeek's own tool-call markup instead of our block.
+    if (ZSParse.DSML_RE.test(r)) { diag("cmd.dsml", { len: r.length }); return { kind: "parse_error", reason: "dsml", item }; }
+    // The site's native "Continue" button => reply cut off by a length limit.
+    if (P.findContinueBtn()) return { kind: "truncated", text: r, item };
+    if (r === "") { diag("empty.why", { branch: "finalBlank" }); return { kind: "empty" }; }
+    return { kind: "text", text: r, item };
+  }
+
   async function waitForResponse(base) {
     const TIMEOUT = T.RESPONSE_TIMEOUT_MS;
     const STABLE_MS = T.STABLE_MS;
@@ -591,6 +662,7 @@
     let lastText = null, lastChangeAt = Date.now(), genFalseSince = 0;
     let preStartSilent = 0, curItem = null, sawContent = false, warmSince = 0;
     let lastGoodReply = "", reasonSince = 0, noEditorSince = 0;
+    let markerAt = 0, markerText = "";
 
     while (Date.now() - lastActiveAt < TIMEOUT) {
       if (A.stop) return { kind: "stopped" };
@@ -625,6 +697,23 @@
       if (d.item !== curItem) { curItem = d.item; sawContent = false; warmSince = 0; lastGoodReply = ""; }
       if ((d.reply && d.reply.length) || (d.thinking && d.thinking.length)) sawContent = true;
       if (d.reply && d.reply.length) lastGoodReply = d.reply;
+
+      // End marker |~| at the end of the reply: click DeepSeek's Stop button
+      // once, wait a moment, then use the text before the marker.
+      if (hasEndMarker(d.reply)) {
+        if (!markerAt) {
+          markerAt = Date.now();
+          try { P.stopGeneration(); } catch {}
+          diag("marker.stop", {});
+        }
+        markerText = stripEndMarker(d.reply);
+      }
+      if (markerAt) {
+        if (Date.now() - markerAt < 350) { await sleep(100); continue; }
+        const clean = markerText || stripEndMarker(d.reply);
+        if (clean.length < 400 && P.isTooLongMsg(clean)) return { kind: "too_long" };
+        return classifyReply(clean, d.item || curItem);
+      }
 
       if (!started) {
         // An empty turn CONTAINER can appear seconds before the first token:
@@ -697,23 +786,7 @@
       // "Conversation too long" notices are always SHORT system messages.
       if (r.length < 400 && P.isTooLongMsg(r)) return { kind: "too_long" };
 
-      // ── classify ──
-      if (ZSParse.hasToolSignature(r)) {
-        const parsed = ZSParse.parseBlocks(r);
-        if (parsed.open) {
-          // Block never closed. A site "Continue" button => it was truncated.
-          if (P.findContinueBtn()) return { kind: "truncated", text: r, item: d.item };
-          return { kind: "parse_error", reason: "unclosed", item: d.item };
-        }
-        if (parsed.calls.length) return { kind: "tool", calls: parsed.calls, errors: parsed.errors, item: d.item };
-        if (parsed.errors.length) return { kind: "parse_error", reason: parsed.errors[0], item: d.item };
-      }
-      // DeepSeek's own tool-call markup instead of our block.
-      if (ZSParse.DSML_RE.test(r)) { diag("cmd.dsml", { len: r.length }); return { kind: "parse_error", reason: "dsml", item: d.item }; }
-      // The site's native "Continue" button => reply cut off by a length limit.
-      if (P.findContinueBtn()) return { kind: "truncated", text: r, item: d.item };
-      if (r === "") { diag("empty.why", { branch: "finalBlank" }); return { kind: "empty" }; }
-      return { kind: "text", text: r, item: d.item };
+      return classifyReply(r, d.item);
     }
     return { kind: "timeout" };
   }
@@ -757,6 +830,55 @@
     const first = (call.arg || "").split("\n")[0].slice(0, 90);
     A.ledger.push(`/${call.cmd} ${first}${(call.arg || "").includes("\n") ? " ..." : ""}  -> exit ${exit}`);
     while (A.ledger.length > CFG.LEDGER_SIZE) A.ledger.shift();
+  }
+
+  function parseFilePaths(arg) {
+    const paths = [];
+    for (const rawLine of String(arg || "").split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const parts = line.match(/"[^"]+"|'[^']+'|\S+/g) || [];
+      for (let part of parts) {
+        if ((part.startsWith('"') && part.endsWith('"')) || (part.startsWith("'") && part.endsWith("'"))) {
+          part = part.slice(1, -1);
+        }
+        if (part) paths.push(part);
+      }
+    }
+    return paths;
+  }
+
+  // /file <path> ... : read files from the bridge and attach them to DeepSeek
+  // as real files (not pasted text). Returns { text, exit } like runCall.
+  async function runFileCall(call) {
+    const paths = parseFilePaths(call.arg);
+    if (!paths.length) {
+      return { text: "Result:\nERROR: /file needs at least one file path in /workspace.", exit: 2 };
+    }
+    const files = [];
+    for (const rel of paths) {
+      let out;
+      try {
+        out = await bridgeCall("/file", { path: rel });
+      } catch (e) {
+        diag("file.error", { path: rel, msg: String((e && e.message) || e) });
+        return { text: `Result:\nERROR: could not read file "${rel}": ${String((e && e.message) || e)}`, exit: -1 };
+      }
+      let info = null;
+      try { info = JSON.parse(out); } catch {}
+      if (!info || !info.ok) {
+        return { text: `Result:\nERROR: ${(info && info.error) || ("could not read " + rel)}`, exit: 2 };
+      }
+      files.push({ name: info.name || rel.split("/").pop(), mime: info.mime || "application/octet-stream", data: info.data });
+    }
+    let att = null;
+    try { att = await P.attachFiles(files); } catch (e) { att = { ok: false, error: String((e && e.message) || e) }; }
+    if (!att || !att.ok) {
+      diag("file.attachFailed", { error: att && att.error });
+      return { text: `Result:\nERROR: could not attach the file(s) to the chat: ${(att && att.error) || "unknown error"}`, exit: 1 };
+    }
+    diag("file.attached", { names: files.map((f) => f.name) });
+    return { text: `Result:\nAttached ${files.length} file(s) to this chat as file attachments: ${files.map((f) => f.name).join(", ")}`, exit: 0 };
   }
 
   // ════════════════════════════════════════════════════════════════════════
@@ -967,7 +1089,7 @@
 
           setStatus("Running " + ZSParse.describe(call));
           diag("tool.start", { cmd: call.cmd });
-          const out = await runCall(call);
+          const out = call.cmd === "file" ? await runFileCall(call) : await runCall(call);
           if (A.stop) break;
           A.turns++; pushLedger(call, out.exit); ui.refresh();
           diag("tool.done", { cmd: call.cmd, exit: out.exit });
