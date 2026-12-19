@@ -12,7 +12,7 @@
 - Cleanup workflow for completed Actions runs older than 2 days.
 
 ### Changed
-- Renamed all ZeroScript (`zs`) references to DeepSeek Agent (`da`).
+- Renamed all legacy agent prefixes to DeepSeek Agent (`da`).
 - Hardened workspace reset so protected core and bridge files are never deleted.
 - Runtime and token paths now resolve dynamically for LiveContainer compatibility.
 - Release workflow now builds unsigned and signed `.ipa` artifacts.

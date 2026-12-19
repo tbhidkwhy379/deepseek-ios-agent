@@ -240,7 +240,7 @@ jobs:
           cp DeepSeekAgent.ipa "$IPA_UNSIGNED"
           if [ -f DeepSeekAgent-signed.ipa ]; then cp DeepSeekAgent-signed.ipa "$IPA_SIGNED"; fi
           git archive --format=zip --prefix="deepseek-ios-agent-$VERSION/" -o "$SOURCE" HEAD
-          NOTES="## Added\n- In-app updater and /wait, /download, /install commands.\n\n## Changed\n- Renamed ZeroScript references to DeepSeek Agent.\n- Hardened workspace reset and path protection.\n\n## Fixed\n- Core and bridge files now survive workspace reset."
+          NOTES="## Added\n- In-app updater and /wait, /download, /install commands.\n\n## Changed\n- Renamed legacy agent references to DeepSeek Agent.\n- Hardened workspace reset and path protection.\n\n## Fixed\n- Core and bridge files now survive workspace reset."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$IPA_UNSIGNED" ${IPA_SIGNED:+$IPA_SIGNED} "$SOURCE" --clobber
           else
