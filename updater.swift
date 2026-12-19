@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Protected updater core (DAUpdater). This file is immutable/non-replaceable:
 // the agent denylist and the updater's own target filter both reject it.
-import SwiftUI
 import WebKit
 import UIKit
 import CryptoKit
