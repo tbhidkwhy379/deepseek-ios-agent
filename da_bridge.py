@@ -229,7 +229,10 @@ def protection_error(text):
     """Returns an error message if text names a protected core file/path."""
     s = str(text or "")
     for name in PROTECTED_FILENAMES:
-        if name in s:
+        # Match the name only as a whole path component / token, so a user file
+        # that merely shares a name (e.g. in a different folder) is not blocked.
+        pattern = re.compile(r"(?<![A-Za-z0-9._-])" + re.escape(name) + r"(?![A-Za-z0-9._-])")
+        if pattern.search(s):
             return f"Blocked: {name} is a protected core file or folder."
     m = _PROTECTED_SYSTEM_RE.search(s)
     if m:
