@@ -363,17 +363,13 @@ final class DAUpdater: NSObject, URLSessionDownloadDelegate {
         process(0)
     }
 
-    private var announcedBinaryUpdate = false
     func checkAndNotify() {
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            self?.check { [weak self] result in
-                guard let self = self else { return }
-                if (result["binaryUpdate"] as? Bool) == true && !self.announcedBinaryUpdate {
-                    self.announcedBinaryUpdate = true
-                    if let data = try? JSONSerialization.data(withJSONObject: result),
-                       let text = String(data: data, encoding: .utf8) {
-                        DAUpdater.presentJS("window.__daUpdateAvailable && window.__daUpdateAvailable(\(text));")
-                    }
+            self?.check { result in
+                if (result["binaryUpdate"] as? Bool) == true,
+                   let data = try? JSONSerialization.data(withJSONObject: result),
+                   let text = String(data: data, encoding: .utf8) {
+                    DAUpdater.presentJS("window.__daUpdateAvailable && window.__daUpdateAvailable(\(text));")
                 }
             }
         }
