@@ -241,6 +241,7 @@ jobs:
           IPA_UNSIGNED="DeepSeekAgent-$VERSION.ipa"
           IPA_SIGNED="DeepSeekAgent-$VERSION-signed.ipa"
           SOURCE="deepseek-ios-agent-$VERSION-source.zip"
+          export IPA_SIZE="$(stat -c%s DeepSeekAgent.ipa)"
           python3 scripts/generate_update_manifest.py "$VERSION"
           python3 scripts/update_source_json.py "$VERSION"
           git config user.name "github-actions[bot]"

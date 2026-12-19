@@ -25,7 +25,7 @@ if env_size:
         size = 0
 else:
     ipa_name = f"DeepSeekAgent-{version}.ipa"
-    for candidate in (Path(ipa_name), Path("build") / ipa_name, Path("output") / ipa_name):
+    for candidate in (Path(ipa_name), Path("DeepSeekAgent.ipa"), Path("build") / ipa_name, Path("output") / ipa_name, Path("build") / "DeepSeekAgent.ipa"):
         if candidate.is_file():
             size = candidate.stat().st_size
             break
