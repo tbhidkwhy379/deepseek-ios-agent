@@ -207,8 +207,10 @@
         pointer-events:auto;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;}
       #da-pill:active{cursor:grabbing}
       #da-box{clear:both;margin-top:6px;background:#1c1c1ef2;border:1px solid #ffffff30;border-radius:14px;padding:10px;
-        backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 6px 24px #0007;pointer-events:auto;
+        backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 6px 24px #0007;pointer-events:auto;position:relative;
         max-height:calc(100vh - env(safe-area-inset-top,0px) - 24px);overflow-y:auto;-webkit-overflow-scrolling:touch;}
+      #da-resize{position:absolute;right:6px;bottom:6px;width:16px;height:16px;cursor:nwse-resize;pointer-events:auto;touch-action:none;opacity:.55;
+        background:linear-gradient(135deg,transparent 50%,#ffffff66 50%);border-radius:3px;}
       #da-box[hidden]{display:none}
       #da-status{font-weight:600;margin-bottom:2px;word-break:break-word}
       #da-count{opacity:.7;font-size:12px;margin-bottom:8px}
@@ -230,6 +232,8 @@
       #da-log[hidden]{display:none}
       #da-log-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
       #da-log-close{background:#3a3a3c;color:#fff;border:0;border-radius:8px;padding:5px 10px;font:600 12px -apple-system,system-ui,sans-serif}
+      #da-log-copy{background:#3a3a3c;color:#fff;border:0;border-radius:8px;padding:5px 10px;font:600 12px -apple-system,system-ui,sans-serif}
+      #da-log{resize:both;overflow:auto;}
       #da-log-state{font-size:11px;opacity:.75;word-break:break-word}
       #da-log-text{margin:0;white-space:pre-wrap;word-break:break-word;overflow:auto;font:11px/1.35 ui-monospace,Menlo,monospace;flex:1 1 auto;min-height:120px;max-height:60vh;-webkit-user-select:text;user-select:text}
       #da-settings input[type=checkbox]{width:18px;height:18px;accent-color:#0a84ff}
@@ -304,10 +308,11 @@
             </div>
             <button id="da-clear-files">Clear all files</button>
           </div>
-          <div id="da-msg" hidden></div>
+                    <div id="da-msg" hidden></div>
+          <div id="da-resize" title="Drag to resize"></div>
         </div>
         <div id="da-log" hidden>
-          <div id="da-log-top"><b>Alpine Linux runtime (embedded iSH)</b><button id="da-log-close" type="button">Close</button></div>
+          <div id="da-log-top"><b>Alpine Linux runtime (embedded iSH)</b><button id="da-log-copy" type="button">Copy</button><button id="da-log-close" type="button">Close</button></div>
           <div id="da-log-state">Loading…</div>
           <pre id="da-log-text"></pre>
         </div>`;
@@ -378,6 +383,19 @@
       };
       root.querySelector("#da-runtime-log").addEventListener("click", openRuntimeLog);
       root.querySelector("#da-log-close").addEventListener("click", closeRuntimeLog);
+      root.querySelector("#da-log-copy").addEventListener("click", async () => {
+        const text = logText.textContent || "";
+        try {
+          await navigator.clipboard.writeText(text);
+          toast("Runtime log copied.");
+        } catch (e) {
+          const ta = document.createElement("textarea");
+          ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+          document.body.appendChild(ta); ta.select();
+          try { document.execCommand("copy"); toast("Runtime log copied."); } catch {}
+          document.body.removeChild(ta);
+        }
+      });
       const fillSettings = () => {
         fEnabled.checked = SET.enabled;
         fCompact.value = SET.autoCompact;
@@ -646,6 +664,71 @@
       };
       pill.addEventListener("pointerup", endDrag);
       pill.addEventListener("pointercancel", endDrag);
+
+      // Drag the runtime log panel by its top bar.
+      const logTop = root.querySelector("#da-log-top");
+      let logDrag = null;
+      logTop.style.cursor = "move";
+      logTop.addEventListener("pointerdown", (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        if (e.target && (e.target.id === "da-log-close" || e.target.id === "da-log-copy")) return;
+        const r = logEl.getBoundingClientRect();
+        logDrag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, left: r.left, top: r.top };
+        logEl.style.left = r.left + "px";
+        logEl.style.top = r.top + "px";
+        logEl.style.right = "auto";
+        logEl.style.width = r.width + "px";
+        logEl.style.height = r.height + "px";
+        try { logTop.setPointerCapture(e.pointerId); } catch {}
+      });
+      logTop.addEventListener("pointermove", (e) => {
+        if (!logDrag || e.pointerId !== logDrag.id) return;
+        const dx = e.clientX - logDrag.sx, dy = e.clientY - logDrag.sy;
+        logEl.style.left = Math.max(0, logDrag.left + dx) + "px";
+        logEl.style.top = Math.max(0, logDrag.top + dy) + "px";
+      });
+      const endLogDrag = (e) => {
+        if (!logDrag || (e && e.pointerId !== logDrag.id)) return;
+        logDrag = null;
+        try { logTop.releasePointerCapture(e.pointerId); } catch {}
+      };
+      logTop.addEventListener("pointerup", endLogDrag);
+      logTop.addEventListener("pointercancel", endLogDrag);
+
+      // Resize the agent panel from its bottom-right grip.
+      const resizeGrip = root.querySelector("#da-resize");
+      let resizeDrag = null;
+      resizeGrip.addEventListener("pointerdown", (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        const r = root.getBoundingClientRect();
+        resizeDrag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, w: r.width, h: r.height };
+        try { resizeGrip.setPointerCapture(e.pointerId); } catch {}
+      });
+      resizeGrip.addEventListener("pointermove", (e) => {
+        if (!resizeDrag || e.pointerId !== resizeDrag.id) return;
+        const dx = e.clientX - resizeDrag.sx, dy = e.clientY - resizeDrag.sy;
+        const newW = Math.min(Math.max(240, resizeDrag.w + dx), window.innerWidth * 0.95);
+        root.style.width = newW + "px";
+        const newH = Math.min(Math.max(120, resizeDrag.h + dy), window.innerHeight * 0.9);
+        box.style.maxHeight = newH + "px";
+      });
+      const endResize = (e) => {
+        if (!resizeDrag || (e && e.pointerId !== resizeDrag.id)) return;
+        resizeDrag = null;
+        try { resizeGrip.releasePointerCapture(e.pointerId); } catch {}
+        savePos();
+        lsSet("daAgent.uiSize", { width: root.style.width, height: box.style.maxHeight });
+      };
+      resizeGrip.addEventListener("pointerup", endResize);
+      resizeGrip.addEventListener("pointercancel", endResize);
+
+      // Restore saved size.
+      const savedSize = lsGet("daAgent.uiSize", null);
+      if (savedSize) {
+        if (savedSize.width) root.style.width = savedSize.width;
+        if (savedSize.height) box.style.maxHeight = savedSize.height;
+      }
+
       pill.addEventListener("click", (e) => {
         if (dragMoved) { e.preventDefault(); e.stopPropagation(); return; }
         box.hidden = !box.hidden;
