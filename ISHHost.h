@@ -6,7 +6,7 @@
 //  files are in the ish/ folder of this repository (see ish/LICENSE.md).
 //
 //  This host runs the iSH kernel on a background thread, writes one Linux
-//  command (the inlined bridge.py launcher) to the console, and streams the
+//  command (the inlined da_bridge.py launcher) to the console, and streams the
 //  console output back to Swift. There is no separate iSH app and no ptrace,
 //  fork or exec of a host binary: the guest shell is emulated inside the app.
 // =============================================================================
@@ -23,20 +23,20 @@ extern "C" {
 ///   rootfs_data_path : host path to <rootfs>/data (its sibling is meta.db)
 ///   workspace_path   : host path mounted at /workspace in the guest
 /// Returns 0 when the kernel started and the shell was launched. A non-zero
-/// value is an error; zs_ish_last_error() gives the message.
-int zs_ish_start(const char *rootfs_data_path, const char *workspace_path, const char *shell_command);
+/// value is an error; da_ish_last_error() gives the message.
+int da_ish_start(const char *rootfs_data_path, const char *workspace_path, const char *shell_command);
 
-/// Last boot error from zs_ish_start(). Empty when there is none.
-const char *zs_ish_last_error(void);
+/// Last boot error from da_ish_start(). Empty when there is none.
+const char *da_ish_last_error(void);
 
 /// Called on the main queue with console output (stdout/stderr of the guest).
-void zs_ish_set_log_handler(void (^handler)(NSString *text));
+void da_ish_set_log_handler(void (^handler)(NSString *text));
 
 /// Called on the main queue when the guest init process exits.
-void zs_ish_set_exit_handler(void (^handler)(int code));
+void da_ish_set_exit_handler(void (^handler)(int code));
 
 /// True after the kernel booted and until the init process exits.
-BOOL zs_ish_is_running(void);
+BOOL da_ish_is_running(void);
 
 #ifdef __cplusplus
 }

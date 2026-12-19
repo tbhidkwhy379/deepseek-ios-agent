@@ -4,7 +4,7 @@
 // -----------------------------------------------------------------------------
 //  - Copies the bundled Alpine rootfs (built by scripts/build_rootfs.sh) into
 //    the app's Application Support folder on first launch.
-//  - Boots the vendored iSH kernel with ISHHost and an inlined bridge.py.
+//  - Boots the vendored iSH kernel with ISHHost and an inlined da_bridge.py.
 //  - Mounts Documents/workspace as /workspace, so the Linux shell, the app's
 //    Files folder and the Python bridge all share one working directory.
 //  - Streams console output into `log` for the Runtime log view in the agent
@@ -20,8 +20,15 @@ import Security
 //  GitHub token storage (iOS Keychain)
 // ---------------------------------------------------------------------------
 enum GitHubTokenStore {
-    private static let service = "com.deepseekagent.github"
     private static let account = "access-token"
+    private static var service: String {
+        (Bundle.main.bundleIdentifier ?? "com.deepseekagent.app") + ".github"
+    }
+    private static var fallbackURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return base.appendingPathComponent("github-token.txt")
+    }
 
     private static var baseQuery: [String: Any] {
         [
@@ -37,20 +44,34 @@ enum GitHubTokenStore {
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess, let data = item as? Data,
-              let token = String(data: data, encoding: .utf8), !token.isEmpty else {
-            return nil
+        if status == errSecSuccess, let data = item as? Data,
+           let token = String(data: data, encoding: .utf8), !token.isEmpty {
+            return token
         }
-        return token
+        // LiveContainer or a missing Keychain entitlement: use a private file.
+        if let data = try? Data(contentsOf: fallbackURL),
+           let token = String(data: data, encoding: .utf8), !token.isEmpty {
+            return token
+        }
+        return nil
     }
 
     static func save(_ token: String?) {
         SecItemDelete(baseQuery as CFDictionary)
-        guard let token = token, !token.isEmpty, let data = token.data(using: .utf8) else { return }
-        var query = baseQuery
-        query[kSecValueData as String] = data
-        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(query as CFDictionary, nil)
+        let value = token?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let value = value, !value.isEmpty, let data = value.data(using: .utf8) {
+            var query = baseQuery
+            query[kSecValueData as String] = data
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            if SecItemAdd(query as CFDictionary, nil) != errSecSuccess {
+                try? FileManager.default.createDirectory(at: fallbackURL.deletingLastPathComponent(),
+                                                          withIntermediateDirectories: true)
+                try? data.write(to: fallbackURL, options: .atomic)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fallbackURL.path)
+            }
+        } else {
+            try? FileManager.default.removeItem(at: fallbackURL)
+        }
     }
 }
 
@@ -86,10 +107,10 @@ final class LinuxRuntimeManager: ObservableObject {
     private var healthPollsLeft = 0
 
     private init() {
-        zs_ish_set_log_handler { [weak self] text in
+        da_ish_set_log_handler { [weak self] text in
             self?.appendLog(text ?? "")
         }
-        zs_ish_set_exit_handler { [weak self] code in
+        da_ish_set_exit_handler { [weak self] code in
             guard let self = self else { return }
             if case .failed = self.state { return }
             self.state = .failed("Linux stopped with code \(code). Reopen the app to try again.")
@@ -135,9 +156,10 @@ final class LinuxRuntimeManager: ObservableObject {
             return
         }
 
-        guard let bridgePath = Bundle.main.path(forResource: "bridge", ofType: "py"),
-              let bridgeSource = try? String(contentsOfFile: bridgePath, encoding: .utf8) else {
-            finish(.failed("bridge.py is missing from the app bundle"), log: "")
+        let bridgeURL = Updater.overrideFile("da_bridge.py")
+            ?? (Bundle.main.url(forResource: "da_bridge", withExtension: "py"))
+        guard let bridgeSource = try? String(contentsOf: bridgeURL, encoding: .utf8) else {
+            finish(.failed("da_bridge.py is missing from the app bundle"), log: "")
             return
         }
 
@@ -149,12 +171,12 @@ final class LinuxRuntimeManager: ObservableObject {
         let rc: Int32 = dataPath.withCString { dataC in
             workspace.path.withCString { workspaceC in
                 command.withCString { commandC in
-                    zs_ish_start(dataC, workspaceC, commandC)
+                    da_ish_start(dataC, workspaceC, commandC)
                 }
             }
         }
         guard rc == 0 else {
-            let reason = String(cString: zs_ish_last_error())
+            let reason = String(cString: da_ish_last_error())
             finish(.failed(reason.isEmpty ? "iSH kernel did not start (code \(rc))" : reason), log: "")
             return
         }
@@ -197,15 +219,15 @@ final class LinuxRuntimeManager: ObservableObject {
         try fm.moveItem(at: staging, to: rootfsURL)
     }
 
-    /// The shell command passed to `/bin/sh -c`. The complete bridge.py source
-    /// is inlined in a heredoc, so the runtime never looks for bridge.py on disk.
+    /// The shell command passed to `/bin/sh -c`. The complete da_bridge.py source
+    /// is inlined in a heredoc, so the runtime never looks for da_bridge.py on disk.
     private func makeBootCommand(bridgeSource: String) -> String {
         let bridgeBase64 = Data(bridgeSource.utf8).base64EncodedString()
         var lines: [String] = []
-        lines.append("export ZS_WORKSPACE=/workspace ZS_PORT=8765 ZS_HOST=127.0.0.1")
-        lines.append("export ZS_GITHUB_TOKEN_FILE=/root/.github_token ZS_EMBEDDED_ISH=1")
+        lines.append("export DA_WORKSPACE=/workspace DA_PORT=8765 DA_HOST=127.0.0.1")
+        lines.append("export DA_GITHUB_TOKEN_FILE=/root/.github_token DA_EMBEDDED_ISH=1")
         lines.append("echo '[linux] Embedded iSH booted. Workspace: /workspace'")
-        lines.append("if [ ! -f /root/.zs_agent_ready ]; then")
+        lines.append("if [ ! -f /root/.da_agent_ready ]; then")
         lines.append("  echo '[linux] First start: installing git, nodejs, npm, python3, py3-pip, ca-certificates…'")
         lines.append("  tries=0")
         lines.append("  while [ \"$tries\" -lt 20 ]; do")
@@ -217,7 +239,7 @@ final class LinuxRuntimeManager: ObservableObject {
         lines.append("    sleep 3")
         lines.append("  done")
         lines.append("  if command -v python3 >/dev/null 2>&1 && command -v git >/dev/null 2>&1 && command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then")
-        lines.append("    touch /root/.zs_agent_ready")
+        lines.append("    touch /root/.da_agent_ready")
         lines.append("  fi")
         lines.append("fi")
         lines.append("mkdir -p /etc /root")
@@ -227,8 +249,8 @@ final class LinuxRuntimeManager: ObservableObject {
         lines.append("  printf 'nameserver 1.1.1.1\\nnameserver 8.8.8.8\\n' > /etc/resolv.conf")
         lines.append("fi")
         lines.append("if command -v python3 >/dev/null 2>&1; then")
-        lines.append("  echo '[linux] Starting bridge.py on 127.0.0.1:8765…'")
-        lines.append("  exec python3 -c \"import base64,sys; print('[linux] Python', sys.version.split()[0], 'started', flush=True); exec(compile(base64.b64decode('\(bridgeBase64)'),'bridge.py','exec'))\"")
+        lines.append("  echo '[linux] Starting da_bridge.py on 127.0.0.1:8765…'")
+        lines.append("  exec python3 -c \"import base64,sys; print('[linux] Python', sys.version.split()[0], 'started', flush=True); exec(compile(base64.b64decode('\(bridgeBase64)'),'da_bridge.py','exec'))\"")
         lines.append("fi")
         lines.append("echo '[linux] python3 is not installed yet. Keep the app open and connected, then reopen it.'")
         lines.append("while true; do sleep 60; done")
@@ -249,7 +271,7 @@ final class LinuxRuntimeManager: ObservableObject {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 1.5
-        request.setValue("1", forHTTPHeaderField: "X-ZS-Agent")
+        request.setValue("1", forHTTPHeaderField: "X-DA-Agent")
         URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
             guard let self = self else { return }
             if error == nil, let data = data,
@@ -364,7 +386,7 @@ final class LinuxRuntimeManager: ObservableObject {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
-        request.setValue("1", forHTTPHeaderField: "X-ZS-Agent")
+        request.setValue("1", forHTTPHeaderField: "X-DA-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         URLSession.shared.dataTask(with: request) { data, _, error in
@@ -385,7 +407,7 @@ final class LinuxRuntimeManager: ObservableObject {
             "log": log,
             "bridge": BRIDGE_URL,
             "workspace": workspaceURL.path,
-            "running": zs_ish_is_running(),
+            "running": da_ish_is_running(),
             "tokenSaved": hasGitHubToken(),
         ]
     }

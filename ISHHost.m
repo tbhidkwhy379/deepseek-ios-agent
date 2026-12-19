@@ -39,37 +39,37 @@ extern void (*die_handler)(const char *msg);
 extern const char *proc_ish_version;
 extern const char *uname_hostname_override;
 
-static char zs_error[1024];
-static void (^zs_log_handler)(NSString *) = nil;
-static void (^zs_exit_handler)(int) = nil;
-static volatile BOOL zs_running = NO;
+static char da_error[1024];
+static void (^da_log_handler)(NSString *) = nil;
+static void (^da_exit_handler)(int) = nil;
+static volatile BOOL da_running = NO;
 
-static NSMutableString *zs_console_buffer = nil;
-static NSLock *zs_console_lock = nil;
-static const NSUInteger ZS_CONSOLE_LIMIT = 64 * 1024;
+static NSMutableString *da_console_buffer = nil;
+static NSLock *da_console_lock = nil;
+static const NSUInteger DA_CONSOLE_LIMIT = 64 * 1024;
 
-static void zs_set_error(NSString *message) {
+static void da_set_error(NSString *message) {
     const char *text = message.UTF8String;
-    snprintf(zs_error, sizeof(zs_error), "%s", text ? text : "unknown error");
+    snprintf(da_error, sizeof(da_error), "%s", text ? text : "unknown error");
 }
 
-const char *zs_ish_last_error(void) {
-    return zs_error;
+const char *da_ish_last_error(void) {
+    return da_error;
 }
 
-BOOL zs_ish_is_running(void) {
-    return zs_running;
+BOOL da_ish_is_running(void) {
+    return da_running;
 }
 
 /// Stores a copy of the handler block.
-static void zs_store_log_handler(void (^handler)(NSString *)) {
-    zs_log_handler = [handler copy];
+static void da_store_log_handler(void (^handler)(NSString *)) {
+    da_log_handler = [handler copy];
     if (handler != nil) {
         NSString *old = nil;
-        if (zs_console_lock != nil) {
-            [zs_console_lock lock];
-            old = [zs_console_buffer copy];
-            [zs_console_lock unlock];
+        if (da_console_lock != nil) {
+            [da_console_lock lock];
+            old = [da_console_buffer copy];
+            [da_console_lock unlock];
         }
         if (old.length > 0) {
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -79,35 +79,35 @@ static void zs_store_log_handler(void (^handler)(NSString *)) {
     }
 }
 
-void zs_ish_set_log_handler(void (^handler)(NSString *text)) {
-    zs_store_log_handler(handler);
+void da_ish_set_log_handler(void (^handler)(NSString *text)) {
+    da_store_log_handler(handler);
 }
 
-void zs_ish_set_exit_handler(void (^handler)(int code)) {
-    zs_exit_handler = [handler copy];
+void da_ish_set_exit_handler(void (^handler)(int code)) {
+    da_exit_handler = [handler copy];
 }
 
 /// Sends console text to the Swift log (always on the main queue).
-static void zs_emit(NSString *text) {
+static void da_emit(NSString *text) {
     if (text.length == 0) {
         return;
     }
-    if (zs_console_lock == nil) {
-        zs_console_lock = [NSLock new];
-        zs_console_buffer = [NSMutableString new];
+    if (da_console_lock == nil) {
+        da_console_lock = [NSLock new];
+        da_console_buffer = [NSMutableString new];
     }
-    [zs_console_lock lock];
-    if (zs_console_buffer == nil) {
-        zs_console_buffer = [NSMutableString new];
+    [da_console_lock lock];
+    if (da_console_buffer == nil) {
+        da_console_buffer = [NSMutableString new];
     }
-    [zs_console_buffer appendString:text];
-    if (zs_console_buffer.length > ZS_CONSOLE_LIMIT) {
-        NSUInteger drop = zs_console_buffer.length - ZS_CONSOLE_LIMIT;
-        [zs_console_buffer deleteCharactersInRange:NSMakeRange(0, drop)];
+    [da_console_buffer appendString:text];
+    if (da_console_buffer.length > DA_CONSOLE_LIMIT) {
+        NSUInteger drop = da_console_buffer.length - DA_CONSOLE_LIMIT;
+        [da_console_buffer deleteCharactersInRange:NSMakeRange(0, drop)];
     }
-    [zs_console_lock unlock];
+    [da_console_lock unlock];
 
-    void (^handler)(NSString *) = zs_log_handler;
+    void (^handler)(NSString *) = da_log_handler;
     if (handler != nil) {
         dispatch_async(dispatch_get_main_queue(), ^{
             handler(text);
@@ -118,18 +118,18 @@ static void zs_emit(NSString *text) {
 // ---------------------------------------------------------------------------
 //  Console TTY: iSH's TTY layer writes kernel and shell output here.
 // ---------------------------------------------------------------------------
-@interface ZSIshConsole : NSObject
+@interface DAIshConsole : NSObject
 @end
-@implementation ZSIshConsole
+@implementation DAIshConsole
 @end
 
-static int zs_tty_init(struct tty *tty) {
-    ZSIshConsole *console = [ZSIshConsole new];
+static int da_tty_init(struct tty *tty) {
+    DAIshConsole *console = [DAIshConsole new];
     tty->data = (void *)CFBridgingRetain(console);
     return 0;
 }
 
-static int zs_tty_write(struct tty *tty, const void *buf, size_t len, bool blocking) {
+static int da_tty_write(struct tty *tty, const void *buf, size_t len, bool blocking) {
     if (len == 0 || buf == NULL) {
         return 0;
     }
@@ -138,37 +138,37 @@ static int zs_tty_write(struct tty *tty, const void *buf, size_t len, bool block
         text = [[NSString alloc] initWithBytes:buf length:len encoding:NSISOLatin1StringEncoding];
     }
     if (text.length > 0) {
-        zs_emit(text);
+        da_emit(text);
     }
     return (int)len;
 }
 
-static void zs_tty_cleanup(struct tty *tty) {
+static void da_tty_cleanup(struct tty *tty) {
     if (tty->data != NULL) {
         CFBridgingRelease(tty->data);
         tty->data = NULL;
     }
 }
 
-static struct tty_driver_ops zs_tty_ops = {
-    .init = zs_tty_init,
-    .write = zs_tty_write,
-    .cleanup = zs_tty_cleanup,
+static struct tty_driver_ops da_tty_ops = {
+    .init = da_tty_init,
+    .write = da_tty_write,
+    .cleanup = da_tty_cleanup,
 };
-DEFINE_TTY_DRIVER(ios_console_driver, &zs_tty_ops, TTY_CONSOLE_MAJOR, 64);
+DEFINE_TTY_DRIVER(ios_console_driver, &da_tty_ops, TTY_CONSOLE_MAJOR, 64);
 
 // ---------------------------------------------------------------------------
 //  Kernel callbacks
 // ---------------------------------------------------------------------------
-static void zs_exit_callback(struct task *task, int code) {
+static void da_exit_callback(struct task *task, int code) {
     // The shell/bridge runs as init (pid 1). Ignore short-lived child
     // processes (apk, git, node, ...) so they do not stop the runtime.
     if (task == NULL || task->pid != 1) {
         return;
     }
-    zs_running = NO;
-    zs_emit([NSString stringWithFormat:@"\n[linux] init process ended (code %d)\n", code]);
-    void (^handler)(int) = zs_exit_handler;
+    da_running = NO;
+    da_emit([NSString stringWithFormat:@"\n[linux] init process ended (code %d)\n", code]);
+    void (^handler)(int) = da_exit_handler;
     if (handler != nil) {
         dispatch_async(dispatch_get_main_queue(), ^{
             handler(code);
@@ -176,10 +176,10 @@ static void zs_exit_callback(struct task *task, int code) {
     }
 }
 
-static void zs_die_callback(const char *msg) {
+static void da_die_callback(const char *msg) {
     NSString *text = [NSString stringWithFormat:@"[linux] kernel error: %s", msg ? msg : "unknown"];
-    zs_set_error(text);
-    zs_emit([text stringByAppendingString:@"\n"]);
+    da_set_error(text);
+    da_emit([text stringByAppendingString:@"\n"]);
     // die() calls abort() right after this callback. Exit only this thread so
     // a guest crash does not kill the whole DeepSeek Agent app.
     pthread_exit(NULL);
@@ -187,7 +187,7 @@ static void zs_die_callback(const char *msg) {
 
 /// Copies the device's DNS servers into the guest's /etc/resolv.conf.
 /// Uses the same resolver APIs as iSH's AppDelegate.
-static void zs_configure_dns(void) {
+static void da_configure_dns(void) {
     struct __res_state res;
     if (res_ninit(&res) != EXIT_SUCCESS) {
         return;
@@ -226,7 +226,7 @@ static void zs_configure_dns(void) {
 
 /// Packs C strings into the contiguous memory layout used by do_execve().
 /// The result ends with two NUL bytes (one for the last string, one extra).
-static char *zs_pack_strings(NSArray<NSString *> *strings, size_t *outSize) {
+static char *da_pack_strings(NSArray<NSString *> *strings, size_t *outSize) {
     size_t size = 1;
     for (NSString *string in strings) {
         size += strlen(string.UTF8String) + 1;
@@ -253,14 +253,14 @@ static char *zs_pack_strings(NSArray<NSString *> *strings, size_t *outSize) {
 // ---------------------------------------------------------------------------
 //  Public boot entry point
 // ---------------------------------------------------------------------------
-int zs_ish_start(const char *rootfs_data_path, const char *workspace_path, const char *shell_command) {
+int da_ish_start(const char *rootfs_data_path, const char *workspace_path, const char *shell_command) {
     @autoreleasepool {
-        zs_error[0] = 0;
-        if (zs_running) {
+        da_error[0] = 0;
+        if (da_running) {
             return 0;
         }
         if (rootfs_data_path == NULL || workspace_path == NULL || shell_command == NULL) {
-            zs_set_error(@"missing runtime arguments");
+            da_set_error(@"missing runtime arguments");
             return 1;
         }
 
@@ -268,7 +268,7 @@ int zs_ish_start(const char *rootfs_data_path, const char *workspace_path, const
         NSString *workspace = [NSString stringWithUTF8String:workspace_path];
         NSString *command = [NSString stringWithUTF8String:shell_command];
         if (rootfsData == nil || workspace == nil || command == nil) {
-            zs_set_error(@"runtime arguments are not valid UTF-8");
+            da_set_error(@"runtime arguments are not valid UTF-8");
             return 2;
         }
 
@@ -276,12 +276,12 @@ int zs_ish_start(const char *rootfs_data_path, const char *workspace_path, const
         NSString *metaPath = [rootfsParent stringByAppendingPathComponent:@"meta.db"];
         NSFileManager *fm = [NSFileManager defaultManager];
         if (![fm fileExistsAtPath:metaPath]) {
-            zs_set_error([NSString stringWithFormat:@"rootfs is missing: %@", metaPath]);
+            da_set_error([NSString stringWithFormat:@"rootfs is missing: %@", metaPath]);
             return 3;
         }
         NSError *dirError = nil;
         if (![fm createDirectoryAtPath:workspace withIntermediateDirectories:YES attributes:nil error:&dirError]) {
-            zs_set_error([NSString stringWithFormat:@"cannot create workspace: %@", dirError.localizedDescription ?: @"unknown error"]);
+            da_set_error([NSString stringWithFormat:@"cannot create workspace: %@", dirError.localizedDescription ?: @"unknown error"]);
             return 4;
         }
 
@@ -294,13 +294,13 @@ int zs_ish_start(const char *rootfs_data_path, const char *workspace_path, const
         // Mount the Alpine root filesystem (fakefs meta.db + data folder).
         int err = mount_root(&fakefs, rootfsData.fileSystemRepresentation);
         if (err < 0) {
-            zs_set_error([NSString stringWithFormat:@"cannot mount rootfs (%d)", err]);
+            da_set_error([NSString stringWithFormat:@"cannot mount rootfs (%d)", err]);
             return 10;
         }
 
         err = become_first_process();
         if (err < 0) {
-            zs_set_error([NSString stringWithFormat:@"cannot create init process (%d)", err]);
+            da_set_error([NSString stringWithFormat:@"cannot create init process (%d)", err]);
             return 11;
         }
 
@@ -309,12 +309,12 @@ int zs_ish_start(const char *rootfs_data_path, const char *workspace_path, const
         create_some_device_nodes();
         err = do_mount(&procfs, "proc", "/proc", "", 0);
         if (err < 0) {
-            zs_set_error([NSString stringWithFormat:@"cannot mount /proc (%d)", err]);
+            da_set_error([NSString stringWithFormat:@"cannot mount /proc (%d)", err]);
             return 12;
         }
         err = do_mount(&devptsfs, "devpts", "/dev/pts", "", 0);
         if (err < 0) {
-            zs_set_error([NSString stringWithFormat:@"cannot mount /dev/pts (%d)", err]);
+            da_set_error([NSString stringWithFormat:@"cannot mount /dev/pts (%d)", err]);
             return 13;
         }
 
@@ -322,7 +322,7 @@ int zs_ish_start(const char *rootfs_data_path, const char *workspace_path, const
         generic_mkdirat(AT_PWD, "/workspace", 0777);
         err = do_mount(&realfs, workspace.fileSystemRepresentation, "/workspace", "", 0);
         if (err < 0) {
-            zs_set_error([NSString stringWithFormat:@"cannot mount workspace (%d)", err]);
+            da_set_error([NSString stringWithFormat:@"cannot mount workspace (%d)", err]);
             return 14;
         }
         struct fd *pwd = generic_open("/workspace", O_RDONLY_, 0);
@@ -330,39 +330,39 @@ int zs_ish_start(const char *rootfs_data_path, const char *workspace_path, const
             fs_chdir(current->fs, pwd);
         }
 
-        zs_configure_dns();
+        da_configure_dns();
 
         // Console for kernel / init / bridge logs.
         tty_drivers[TTY_CONSOLE_MAJOR] = &ios_console_driver;
         set_console_device(TTY_CONSOLE_MAJOR, 1);
         err = create_stdio("/dev/console", TTY_CONSOLE_MAJOR, 1);
         if (err < 0) {
-            zs_set_error([NSString stringWithFormat:@"cannot open console (%d)", err]);
+            da_set_error([NSString stringWithFormat:@"cannot open console (%d)", err]);
             return 15;
         }
-        exit_hook = zs_exit_callback;
-        die_handler = zs_die_callback;
+        exit_hook = da_exit_callback;
+        die_handler = da_die_callback;
 
         // Build argv and envp in the packed layout expected by do_execve().
         size_t argvSize = 0, envpSize = 0;
-        char *argvBuf = zs_pack_strings(@[@"/bin/sh", @"-c", command], &argvSize);
+        char *argvBuf = da_pack_strings(@[@"/bin/sh", @"-c", command], &argvSize);
         NSArray<NSString *> *envStrings = @[
             @"TERM=xterm-256color",
             @"HOME=/root",
             @"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             @"LANG=C.UTF-8",
-            @"ZS_WORKSPACE=/workspace",
-            @"ZS_PORT=8765",
-            @"ZS_HOST=127.0.0.1",
-            @"ZS_GITHUB_TOKEN_FILE=/root/.github_token",
-            @"ZS_EMBEDDED_ISH=1",
+            @"DA_WORKSPACE=/workspace",
+            @"DA_PORT=8765",
+            @"DA_HOST=127.0.0.1",
+            @"DA_GITHUB_TOKEN_FILE=/root/.github_token",
+            @"DA_EMBEDDED_ISH=1",
             @"SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
         ];
-        char *envpBuf = zs_pack_strings(envStrings, &envpSize);
+        char *envpBuf = da_pack_strings(envStrings, &envpSize);
         if (argvBuf == NULL || envpBuf == NULL) {
             free(argvBuf);
             free(envpBuf);
-            zs_set_error(@"not enough memory for the Linux launcher");
+            da_set_error(@"not enough memory for the Linux launcher");
             return 16;
         }
 
@@ -370,11 +370,11 @@ int zs_ish_start(const char *rootfs_data_path, const char *workspace_path, const
         free(argvBuf);
         free(envpBuf);
         if (err < 0) {
-            zs_set_error([NSString stringWithFormat:@"cannot start /bin/sh (%d)", err]);
+            da_set_error([NSString stringWithFormat:@"cannot start /bin/sh (%d)", err]);
             return 17;
         }
 
-        zs_running = YES;
+        da_running = YES;
         task_start(current);
         return 0;
     }

@@ -2,7 +2,7 @@
 // ============================================================================
 //  deepseek.js  -  EVERYTHING that knows about chat.deepseek.com lives here.
 // ----------------------------------------------------------------------------
-//  Derived from ZeroScript-Free v1.9.2 (providers/deepseek.js, GPL-3.0).
+//  Derived from DeepSeek Agent v1.9.2 (providers/deepseek.js, GPL-3.0).
 //  Kept from the original: the real DOM selectors, the "is DeepSeek still
 //  streaming?" detection (stop-button glyph + stream-growth meter + reasoning
 //  phase handling), virtualization-safe turn ids, and the send mechanics.
@@ -24,7 +24,7 @@
 //     button at all - only text growth says "still alive".
 // ============================================================================
 // eslint-disable-next-line no-unused-vars
-const ZSProvider = (() => {
+const DAProvider = (() => {
   "use strict";
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -141,15 +141,15 @@ const ZSProvider = (() => {
   const assistantItems = () => allItems().filter(isAssistantItem);
   const assistantCount = () => assistantItems().length;
   const userCount = () => allItems().filter(isUserItem).length;
-  // Scope to the SITE's composer only: never match ZeroScript's own injected
-  // UI (e.g. the settings textarea #zs-set-text in #zs-root). Otherwise on the
+  // Scope to the SITE's composer only: never match DeepSeek Agent's own injected
+  // UI (e.g. the settings textarea #da-set-text in #da-root). Otherwise on the
   // login/OAuth pages - which have no site textarea - getEditor() would return
   // our own panel's textarea, defeating the "not on a chat page" guard in the
   // send hooks and letting them swallow the DeepSeek "Log in" click (which is
   // itself a .ds-button--primary, the same selector as the send button).
   const getEditor = () => {
     const site = [...document.querySelectorAll(S.editor)].filter(
-      (e) => !e.closest("#zs-root")
+      (e) => !e.closest("#da-root")
     );
     // Prefer the bottom composer over the inline message-EDIT box. When the user
     // edits a turn, DeepSeek mounts a bordered .ds-textarea up in the turn list;
@@ -172,12 +172,12 @@ const ZSProvider = (() => {
     const ed = getEditor();
     if (!ed) return;
     if (on) {
-      if (!ed.dataset.zsPlaceholder) ed.dataset.zsPlaceholder = ed.getAttribute("placeholder") || "";
+      if (!ed.dataset.daPlaceholder) ed.dataset.daPlaceholder = ed.getAttribute("placeholder") || "";
       ed.setAttribute("readonly", "");
       ed.setAttribute("placeholder", "⏳ Agent working… please wait");
     } else {
       ed.removeAttribute("readonly");
-      if (ed.dataset.zsPlaceholder != null) ed.setAttribute("placeholder", ed.dataset.zsPlaceholder);
+      if (ed.dataset.daPlaceholder != null) ed.setAttribute("placeholder", ed.dataset.daPlaceholder);
     }
   }
 
@@ -294,7 +294,7 @@ const ZSProvider = (() => {
     // We only DRIVE the composer when given a reason (i.e. at session startup).
     // Per-sweep calls pass no reason and are READ-ONLY: that leaves the user free
     // to switch the model tab afterwards (e.g. Expert → Instant to turn thinking
-    // off) without ZeroScript reverting their choice every frame.
+    // off) without DeepSeek Agent reverting their choice every frame.
     if (!reason) return composerModeState();
     try {
       // Pick the most powerful model for the agent: Expert (deep reasoning).
@@ -386,7 +386,7 @@ const ZSProvider = (() => {
     const think = item.querySelector(S.thinking);
     const thinkTxt = think ? think.textContent || "" : "";
     const replyTxt = [...item.querySelectorAll(S.markdown)]
-      .filter((m) => !m.closest(S.thinking) && !m.closest(".zs-chip"))
+      .filter((m) => !m.closest(S.thinking) && !m.closest(".da-chip"))
       .map((m) => m.textContent)
       .join("");
     return thinkTxt + "\n" + replyTxt;
@@ -421,7 +421,7 @@ const ZSProvider = (() => {
     const thinkTxt = think ? (think.textContent || "") : "";
     if (!thinkTxt.trim().length) return false; // not reasoning
     const replyLen = [...item.querySelectorAll(S.markdown)]
-      .filter((m) => !m.closest(S.thinking) && !m.closest(".zs-chip"))
+      .filter((m) => !m.closest(S.thinking) && !m.closest(".da-chip"))
       .reduce((n, m) => n + (m.textContent || "").length, 0);
     if (replyLen !== 0) return false; // already answering
     if (turnHalted(item)) return false; // halted (manual / forced stop)
@@ -506,7 +506,7 @@ const ZSProvider = (() => {
       if (!it) return { th: 0, rp: 0 };
       const th = it.querySelector(S.thinking);
       const rp = [...it.querySelectorAll(S.markdown)]
-        .filter((m) => !m.closest(S.thinking) && !m.closest(".zs-chip"))
+        .filter((m) => !m.closest(S.thinking) && !m.closest(".da-chip"))
         .reduce((n, m) => n + (m.textContent || "").length, 0);
       return { th: th ? (th.textContent || "").trim().length : 0, rp };
     } catch { return {}; }
@@ -596,7 +596,7 @@ const ZSProvider = (() => {
     if (!text || text.length <= SEND_MAX) return text;
     const omitted = text.length - SEND_MAX;
     const marker =
-      `\n\n[…ZeroScript: result truncated to fit DeepSeek's ${SEND_CAP}-character ` +
+      `\n\n[…DeepSeek Agent: result truncated to fit DeepSeek's ${SEND_CAP}-character ` +
       `input limit - ${omitted} of ${text.length} characters omitted. Do NOT re-run ` +
       `the command; work with the head and tail shown here…]\n\n`;
     const budget = SEND_MAX - marker.length;
@@ -634,12 +634,12 @@ const ZSProvider = (() => {
   // Find the composer's hidden <input type=file>. DeepSeek uploads the files
   // when the input gets a "change" event, just like a normal file picker.
   function findFileInput() {
-    const all = [...document.querySelectorAll(S.fileInput)].filter((el) => !el.closest("#zs-root"));
+    const all = [...document.querySelectorAll(S.fileInput)].filter((el) => !el.closest("#da-root"));
     if (!all.length) return null;
     const ed = getEditor();
     let scope = ed ? (ed.closest("form") || ed.parentElement) : null;
     for (let i = 0; scope && i < 8; i++, scope = scope.parentElement) {
-      const near = [...scope.querySelectorAll(S.fileInput)].find((el) => !el.closest("#zs-root"));
+      const near = [...scope.querySelectorAll(S.fileInput)].find((el) => !el.closest("#da-root"));
       if (near) return near;
     }
     return all[0];
@@ -659,7 +659,7 @@ const ZSProvider = (() => {
     if (!input) {
       // Some DeepSeek builds create the file input only after the attach button is clicked.
       const btn = [...document.querySelectorAll("button,[role=button]")].find((b) =>
-        !b.closest("#zs-root") && b.offsetParent !== null &&
+        !b.closest("#da-root") && b.offsetParent !== null &&
         /upload|attach|file|上传|文件/i.test((b.getAttribute("aria-label") || "") + " " +
           (b.getAttribute("title") || "") + " " + (b.innerText || "")));
       if (btn) { try { btn.click(); } catch {} await sleep(300); input = findFileInput(); }
@@ -707,7 +707,7 @@ const ZSProvider = (() => {
   async function openNewChat() {
     for (const sel of ['a[href="/"]', '[class*="new-chat"]', 'button[aria-label*="New" i]']) {
       for (const el of document.querySelectorAll(sel)) {
-        if (!el.closest("#zs-root") && el.offsetParent !== null) {
+        if (!el.closest("#da-root") && el.offsetParent !== null) {
           try { el.click(); } catch {}
           await waitFor(() => chatIsEmpty() && !!getEditor(), 5000);
           return true;
@@ -727,7 +727,7 @@ const ZSProvider = (() => {
   // composer events (Enter key, send-button click, native stop / continue).
   // handlers = {
   //   isBlocked():bool        - agent busy (injecting/running/starting)
-  //   isStarted():bool        - a ZeroScript session exists in this chat
+  //   isStarted():bool        - a DeepSeek Agent session exists in this chat
   //   onBlockedAttempt()      - user tried to send before starting (fresh chat)
   //   onUserMessage(base)     - a genuine user message is being sent
   //   onNativeStop()          - user clicked the site's own stop button
@@ -849,8 +849,8 @@ const ZSProvider = (() => {
     init({ diag: d } = {}) {
       if (d) diag = d;
       // Version beacon: lets you confirm which build is loaded from the page
-      // (read document.documentElement.dataset.zsDsVer in a console).
-      try { document.documentElement.setAttribute("data-zs-ds-ver", "agent-1.0"); } catch {}
+      // (read document.documentElement.dataset.daDsVer in a console).
+      try { document.documentElement.setAttribute("data-da-ds-ver", "agent-1.0"); } catch {}
     },
     // turns
     allItems, isUserItem, isAssistantItem, itemText, classifyText,

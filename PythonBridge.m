@@ -1,32 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // =============================================================================
-//  PythonBridge.m  -  starts Python 3 and runs bridge.py inside the app.
+//  PythonBridge.m  -  starts Python 3 and runs da_bridge.py inside the app.
 // -----------------------------------------------------------------------------
 //  The setup follows the official "Using Python on iOS" guide and the BeeWare
 //  iOS app template: an isolated Python config, UTF-8 mode, no bytecode, and
 //  the module search path made by hand (stdlib, lib-dynload, app bundle).
 //
 //  After Python starts, a small bootstrap sets the environment for in-app mode
-//  and calls bridge.main(). bridge.py then serves http://127.0.0.1:8766 and
+//  and calls bridge.main(). da_bridge.py then serves http://127.0.0.1:8766 and
 //  runs "/py" code inside this Python (no subprocess: iOS does not allow it).
 // =============================================================================
 #import "PythonBridge.h"
 #import <Foundation/Foundation.h>
 #include <Python/Python.h>
 
-static char zs_last_error[1024] = "";
+static char da_last_error[1024] = "";
 
-static void zs_set_error(NSString *message) {
+static void da_set_error(NSString *message) {
     const char *text = message.UTF8String;
-    snprintf(zs_last_error, sizeof(zs_last_error), "%s", text ? text : "unknown error");
+    snprintf(da_last_error, sizeof(da_last_error), "%s", text ? text : "unknown error");
 }
 
-const char *zs_python_last_error(void) {
-    return zs_last_error;
+const char *da_python_last_error(void) {
+    return da_last_error;
 }
 
 /// Adds one folder to the Python module search path.
-static BOOL zs_add_path(PyConfig *config, NSString *path) {
+static BOOL da_add_path(PyConfig *config, NSString *path) {
     wchar_t *wide = Py_DecodeLocale(path.UTF8String, NULL);
     if (wide == NULL) {
         return NO;
@@ -37,15 +37,15 @@ static BOOL zs_add_path(PyConfig *config, NSString *path) {
 }
 
 /// Makes a Python string literal for a path (single quotes, escaped).
-static NSString *zs_py_quote(NSString *text) {
+static NSString *da_py_quote(NSString *text) {
     NSString *escaped = [text stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
     escaped = [escaped stringByReplacingOccurrencesOfString:@"'" withString:@"\\'"];
     return [NSString stringWithFormat:@"'%@'", escaped];
 }
 
-int zs_python_start(const char *resource_path, const char *workspace_path, int port) {
+int da_python_start(const char *resource_path, const char *workspace_path, int port) {
     @autoreleasepool {
-        zs_last_error[0] = 0;
+        da_last_error[0] = 0;
 
         NSString *resources = [NSString stringWithUTF8String:resource_path];
         NSString *workspace = [NSString stringWithUTF8String:workspace_path];
@@ -69,7 +69,7 @@ int zs_python_start(const char *resource_path, const char *workspace_path, int p
 
         PyStatus status = Py_PreInitialize(&preconfig);
         if (PyStatus_Exception(status)) {
-            zs_set_error([NSString stringWithFormat:@"pre-init: %s", status.err_msg ? status.err_msg : "failed"]);
+            da_set_error([NSString stringWithFormat:@"pre-init: %s", status.err_msg ? status.err_msg : "failed"]);
             PyConfig_Clear(&config);
             return 1;
         }
@@ -79,24 +79,24 @@ int zs_python_start(const char *resource_path, const char *workspace_path, int p
         status = PyConfig_SetString(&config, &config.home, wide);
         PyMem_RawFree(wide);
         if (PyStatus_Exception(status)) {
-            zs_set_error([NSString stringWithFormat:@"home: %s", status.err_msg ? status.err_msg : "failed"]);
+            da_set_error([NSString stringWithFormat:@"home: %s", status.err_msg ? status.err_msg : "failed"]);
             PyConfig_Clear(&config);
             return 2;
         }
 
         status = PyConfig_Read(&config);
         if (PyStatus_Exception(status)) {
-            zs_set_error([NSString stringWithFormat:@"read config: %s", status.err_msg ? status.err_msg : "failed"]);
+            da_set_error([NSString stringWithFormat:@"read config: %s", status.err_msg ? status.err_msg : "failed"]);
             PyConfig_Clear(&config);
             return 3;
         }
 
-        // Module search path: stdlib, binary modules, app bundle (bridge.py).
+        // Module search path: stdlib, binary modules, app bundle (da_bridge.py).
         NSString *stdlib = [pythonHome stringByAppendingPathComponent:
                             [NSString stringWithFormat:@"lib/python%@", pythonTag]];
         NSString *dynload = [stdlib stringByAppendingPathComponent:@"lib-dynload"];
-        if (!zs_add_path(&config, stdlib) || !zs_add_path(&config, dynload) || !zs_add_path(&config, resources)) {
-            zs_set_error(@"could not set the Python module path");
+        if (!da_add_path(&config, stdlib) || !da_add_path(&config, dynload) || !da_add_path(&config, resources)) {
+            da_set_error(@"could not set the Python module path");
             PyConfig_Clear(&config);
             return 4;
         }
@@ -104,7 +104,7 @@ int zs_python_start(const char *resource_path, const char *workspace_path, int p
         char *argv[] = {"DeepSeekAgent", NULL};
         status = PyConfig_SetBytesArgv(&config, 1, argv);
         if (PyStatus_Exception(status)) {
-            zs_set_error([NSString stringWithFormat:@"argv: %s", status.err_msg ? status.err_msg : "failed"]);
+            da_set_error([NSString stringWithFormat:@"argv: %s", status.err_msg ? status.err_msg : "failed"]);
             PyConfig_Clear(&config);
             return 5;
         }
@@ -112,21 +112,21 @@ int zs_python_start(const char *resource_path, const char *workspace_path, int p
         status = Py_InitializeFromConfig(&config);
         PyConfig_Clear(&config);
         if (PyStatus_Exception(status)) {
-            zs_set_error([NSString stringWithFormat:@"init: %s", status.err_msg ? status.err_msg : "failed"]);
+            da_set_error([NSString stringWithFormat:@"init: %s", status.err_msg ? status.err_msg : "failed"]);
             return 6;
         }
 
-        // Start bridge.py in in-app mode. bridge.main() runs until it fails.
+        // Start da_bridge.py in in-app mode. bridge.main() runs until it fails.
         NSString *bootstrap = [NSString stringWithFormat:
             @"import os, sys\n"
-             "os.environ['ZS_EMBEDDED'] = '1'\n"
-             "os.environ['ZS_HOST'] = '127.0.0.1'\n"
-             "os.environ['ZS_PORT'] = '%d'\n"
-             "os.environ['ZS_WORKSPACE'] = %@\n"
-             "os.chdir(os.environ['ZS_WORKSPACE'])\n"
-             "import bridge\n"
-             "bridge.main()\n",
-            port, zs_py_quote(workspace)];
+             "os.environ['DA_EMBEDDED'] = '1'\n"
+             "os.environ['DA_HOST'] = '127.0.0.1'\n"
+             "os.environ['DA_PORT'] = '%d'\n"
+             "os.environ['DA_WORKSPACE'] = %@\n"
+             "os.chdir(os.environ['DA_WORKSPACE'])\n"
+             "import da_bridge\n"
+             "da_bridge.main()\n",
+            port, da_py_quote(workspace)];
 
         int rc = PyRun_SimpleString(bootstrap.UTF8String);
         if (rc != 0) {
@@ -147,7 +147,7 @@ int zs_python_start(const char *resource_path, const char *workspace_path, int p
             Py_XDECREF(type);
             Py_XDECREF(value);
             Py_XDECREF(traceback);
-            zs_set_error(detail);
+            da_set_error(detail);
             return 7;
         }
         return 0;

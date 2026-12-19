@@ -6,30 +6,30 @@
 //
 //  The agent looks for blocks written like this:
 //
-//      ###ZS###
+//      ###DA###
 //      /py
 //      print("hello")
-//      ###END_ZS###
+//      ###END_DA###
 //
-//  - The first line after ###ZS### is a slash command: /py /node /linux /github
+//  - The first line after ###DA### is a slash command: /py /node /linux /github
 //    /compact (the list lives in config.js -> COMMANDS).
 //  - The rest of that line plus all following lines = the command's argument.
 //
 //  The marker patterns are forgiving about spaces / dashes / upper-lower case
 //  because DeepSeek's markdown renderer sometimes mangles them
-//  (e.g. "### ZS ###" or "###END-ZS###").
+//  (e.g. "### DA ###" or "###END-DA###").
 //
-//  Derived from ZeroScript-Free v1.9.2 (core/parser.js, GPL-3.0): the
+//  Derived from DeepSeek Agent v1.9.2 (core/parser.js, GPL-3.0): the
 //  "open block still streaming" check and the DeepSeek DSML detector come
 //  from there.
 // ============================================================================
 // eslint-disable-next-line no-unused-vars
-const ZSParse = (() => {
+const DAParse = (() => {
   "use strict";
 
   // Start / end markers (global flag: we scan the whole reply for several).
-  const START_SRC = "###\\s*ZS\\s*###";
-  const END_SRC = "###\\s*END[_\\- ]?ZS\\s*###";
+  const START_SRC = "###\\s*DA\\s*###";
+  const END_SRC = "###\\s*END[_\\- ]?DA\\s*###";
   const START_RE = new RegExp(START_SRC, "i");
 
   // DeepSeek sometimes answers in its OWN tool-call markup ("DSML") instead of

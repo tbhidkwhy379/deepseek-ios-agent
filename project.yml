@@ -36,9 +36,9 @@ targets:
         buildPhase: resources
       - path: main.js
         buildPhase: resources
-      # bridge.py is bundled too: the app runs it with its own Python 3 and
+      # da_bridge.py is bundled too: the app runs it with its own Python 3 and
       # inlines its full text into the embedded iSH shell command.
-      - path: bridge.py
+      - path: da_bridge.py
         buildPhase: resources
       # Alpine rootfs built by scripts/build_rootfs.sh (not in Git).
       - path: ish-rootfs
