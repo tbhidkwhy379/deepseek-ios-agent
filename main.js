@@ -207,7 +207,8 @@
         pointer-events:auto;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;}
       #da-pill:active{cursor:grabbing}
       #da-box{clear:both;margin-top:6px;background:#1c1c1ef2;border:1px solid #ffffff30;border-radius:14px;padding:10px;
-        backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 6px 24px #0007;pointer-events:auto;}
+        backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 6px 24px #0007;pointer-events:auto;
+        max-height:calc(100vh - env(safe-area-inset-top,0px) - 24px);overflow-y:auto;-webkit-overflow-scrolling:touch;}
       #da-box[hidden]{display:none}
       #da-status{font-weight:600;margin-bottom:2px;word-break:break-word}
       #da-count{opacity:.7;font-size:12px;margin-bottom:8px}
