@@ -24,10 +24,10 @@ Credit to Claude and Freebuff. The Linux shell is based on [iSH](https://github.
 
 ## Download
 
-Latest release: **Version 1.0.6** — https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/tag/v1.0.6
+Latest release: **Version 1.0.7** — https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/tag/v1.0.7
 
-- [DeepSeekAgent-1.1.0.ipa](https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.6/DeepSeekAgent-1.1.0.ipa) — the unsigned app file.
-- [deepseek-ios-agent-1.1.0-source.zip](https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.6/deepseek-ios-agent-1.1.0-source.zip) — the complete source code, including the vendored iSH core.
+- [DeepSeekAgent-1.0.7.ipa](https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.7/DeepSeekAgent-1.0.7.ipa) — the unsigned app file.
+- [deepseek-ios-agent-1.0.7-source.zip](https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.7/deepseek-ios-agent-1.0.7-source.zip) — the complete source code, including the vendored iSH core.
 
 Older versions are still here: https://github.com/tbhidkwhy379/deepseek-ios-agent/releases
 
@@ -35,7 +35,7 @@ Older versions are still here: https://github.com/tbhidkwhy379/deepseek-ios-agen
 
 The IPA is unsigned, so you must sign it before you install it.
 
-1. Download `DeepSeekAgent-1.1.0.ipa` on your iPhone.
+1. Download `DeepSeekAgent-1.0.7.ipa` on your iPhone.
 2. Open SideStore and tap the **+** button.
 3. Pick the IPA file.
 4. SideStore signs the app with your Apple ID and installs it.
