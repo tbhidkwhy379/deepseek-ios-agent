@@ -58,7 +58,8 @@ final class DAUpdater: NSObject, URLSessionDownloadDelegate {
         let lower = normalized.lowercased()
         let components = normalized.split(separator: "/").map { String($0).lowercased() }
         for name in protectedUpdaterNames {
-            if lower == name.lowercased() || lower.hasSuffix("/" + name.lowercased()) || lower.contains(name.lowercased()) {
+            let n = name.lowercased()
+            if lower == n || lower.hasSuffix("/" + n) || components.contains(n) {
                 return true
             }
         }

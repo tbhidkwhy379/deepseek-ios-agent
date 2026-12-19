@@ -7,7 +7,7 @@ Credit to Claude and Freebuff. The Linux shell is based on [iSH](https://github.
 ## Features
 
 - **Embedded Alpine Linux terminal.** No separate iSH app is needed. The app boots the iSH Linux kernel inside itself, installs packages on first start, and runs `da_bridge.py` inside Alpine on `127.0.0.1:8765`.
-- **Tools that work out of the box.** `git`, `node`, `npm`, `python3`, and `pip`/`pip3`. On first start the app runs `apk update && apk add --no-cache git nodejs npm python3 py3-pip ca-certificates`.
+- **Tools that work out of the box.** `git`, `node`, `npm`, `python3`, and `pip`/`pip3`. On first start the app runs `apk update && apk add --no-cache git nodejs npm python3 py3-pip ca-certificates curl github-cli`.
 - **Working pip.** The rootfs sets `break-system-packages = true` in `/etc/pip.conf` and links `pip` to `pip3` if it is missing. `ca-certificates` and DNS (`/etc/resolv.conf`) are set up so HTTPS works for `pip install`, `npm`, and `git clone`. For compiled pip packages, run `apk add build-base python3-dev` in a `/linux` command.
 - **Shared workspace.** The guest's `/workspace` is the app's `Documents/workspace` folder. The Files app, the Linux shell, `da_bridge.py`, the agent's `/file` attachments and **Clear all files** all use that same folder.
 - **Runtime log.** Open ⚙ Settings and tap **Runtime log** to watch Linux boot output and first-start package installation live.
