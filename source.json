@@ -15,10 +15,59 @@
       "tintColor": "0A84FF",
       "versions": [
         {
-          "version": "1.1.0",
+          "version": "1.0.7",
           "date": "2026-12-19",
-          "localizedDescription": "Added /wait, /download, /install, protected workspace cleanup, anti-dim, in-app updater, signed IPA workflow, and cleanup workflow.",
-          "downloadURL": "https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/latest/download/DeepSeekAgent-1.1.0.ipa",
+          "localizedDescription": "Version 1.0.7. In-app updater and wait download install commands. Renamed legacy agent references to DeepSeek Agent. Hardened workspace reset and path protection. Core and bridge files now survive workspace reset.",
+          "downloadURL": "https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.7/DeepSeekAgent-1.0.7.ipa",
+          "size": 0
+        },
+        {
+          "version": "1.0.6",
+          "date": "2026-12-19",
+          "localizedDescription": "Version 1.0.6. In-app updater and wait download install commands. Renamed legacy agent references to DeepSeek Agent. Hardened workspace reset and path protection. Core and bridge files now survive workspace reset.",
+          "downloadURL": "https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.6/DeepSeekAgent-1.0.6.ipa",
+          "size": 0
+        },
+        {
+          "version": "1.0.5",
+          "date": "2026-12-18",
+          "localizedDescription": "Version 1.0.5. Unsigned IPA for SideStore and full source code.",
+          "downloadURL": "https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.5/DeepSeekAgent-1.0.5.ipa",
+          "size": 0
+        },
+        {
+          "version": "1.0.4",
+          "date": "2026-12-18",
+          "localizedDescription": "Version 1.0.4. Unsigned IPA for SideStore and full source code.",
+          "downloadURL": "https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.4/DeepSeekAgent-1.0.4.ipa",
+          "size": 0
+        },
+        {
+          "version": "1.0.3",
+          "date": "2026-12-18",
+          "localizedDescription": "Version 1.0.3. Unsigned IPA for SideStore and full source code.",
+          "downloadURL": "https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.3/DeepSeekAgent-1.0.3.ipa",
+          "size": 0
+        },
+        {
+          "version": "1.0.2",
+          "date": "2026-12-18",
+          "localizedDescription": "Version 1.0.2. Unsigned IPA for SideStore and full source code.",
+          "downloadURL": "https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.2/DeepSeekAgent-1.0.2.ipa",
+          "size": 0
+        },
+        {
+          "version": "1.0.1",
+          "date": "2026-12-17",
+          "localizedDescription": "Version 1.0.1. Unsigned IPA for SideStore and full source code.",
+          "downloadURL": "https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.1/DeepSeekAgent-1.0.1.ipa",
+          "size": 0
+        },
+        {
+          "version": "1.0.0",
+          "date": "2026-12-17",
+          "localizedDescription": "Version 1.0.0. Unsigned IPA for SideStore and full source code.",
+          "downloadURL": "https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.0/DeepSeekAgent-1.0.0.ipa",
           "size": 0
         }
       ]

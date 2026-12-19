@@ -1,0 +1,71 @@
+{
+  "appVersion": "1.0.7",
+  "manifestVersion": 1,
+  "minBinaryVersion": "1.0.7",
+  "files": [
+    {
+      "id": "da_bridge",
+      "remotePath": "da_bridge.py",
+      "localRelPath": "da_bridge.py",
+      "sha256": "0d58072b539af35646bf87b92391f1863a9d8527bb233a8ef35136736829c716",
+      "size": 36204,
+      "restartRequired": true
+    },
+    {
+      "id": "config",
+      "remotePath": "config.js",
+      "localRelPath": "config.js",
+      "sha256": "3c9c85e72db6ac172e0bf80e6e38b946db4ff912446158226b643ae5a77c5b3a",
+      "size": 12600,
+      "restartRequired": false
+    },
+    {
+      "id": "parser",
+      "remotePath": "parser.js",
+      "localRelPath": "parser.js",
+      "sha256": "270b7bd3d2f4c66215fc072c39549db779d923e44eb55686392b0b49b6bbe556",
+      "size": 5040,
+      "restartRequired": false
+    },
+    {
+      "id": "deepseek",
+      "remotePath": "deepseek.js",
+      "localRelPath": "deepseek.js",
+      "sha256": "6aac6352d8a7d0469e31f9deb596626d258274cda18e3ccf3e7e86fdf1331c6d",
+      "size": 41797,
+      "restartRequired": false
+    },
+    {
+      "id": "main",
+      "remotePath": "main.js",
+      "localRelPath": "main.js",
+      "sha256": "07511663f561253a4ed7402412adddecda008e9f441e35ed3feac066b26cb4a2",
+      "size": 76320,
+      "restartRequired": false
+    },
+    {
+      "id": "build_ish_ios",
+      "remotePath": "scripts/build_ish_ios.sh",
+      "localRelPath": "scripts/build_ish_ios.sh",
+      "sha256": "9b85ea1c1b04b4fec3fa7f84d07370d77eaa699a9715df97215913d524ca6ad1",
+      "size": 3351,
+      "restartRequired": true
+    },
+    {
+      "id": "build_rootfs",
+      "remotePath": "scripts/build_rootfs.sh",
+      "localRelPath": "scripts/build_rootfs.sh",
+      "sha256": "03408c3ca9ba17893f854898218276b20b0a63754c5bc074da832fa9edce9061",
+      "size": 5022,
+      "restartRequired": true
+    },
+    {
+      "id": "test_runtime_sim",
+      "remotePath": "scripts/test_runtime_sim.sh",
+      "localRelPath": "scripts/test_runtime_sim.sh",
+      "sha256": "7fb4d2f671d2a53b22a2615c83dbbd9ae7d71e7c9534644c1e81b8f0749d0f2e",
+      "size": 4058,
+      "restartRequired": true
+    }
+  ]
+}
