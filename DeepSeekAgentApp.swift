@@ -1358,7 +1358,7 @@ struct AgentScreen: View {
     private let card = Color(red: 0.11, green: 0.14, blue: 0.20)
 
     var body: some View {
-        DAtack {
+        ZStack {
             bg.ignoresSafeArea()
             AgentWebView(controller: controller)
             switch controller.phase {

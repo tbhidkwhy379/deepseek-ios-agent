@@ -157,8 +157,9 @@ final class LinuxRuntimeManager: ObservableObject {
         }
 
         let bridgeURL = Updater.overrideFile("da_bridge.py")
-            ?? (Bundle.main.url(forResource: "da_bridge", withExtension: "py"))
-        guard let bridgeSource = try? String(contentsOf: bridgeURL, encoding: .utf8) else {
+            ?? Bundle.main.url(forResource: "da_bridge", withExtension: "py")
+        guard let bridgeURL = bridgeURL,
+              let bridgeSource = try? String(contentsOf: bridgeURL, encoding: .utf8) else {
             finish(.failed("da_bridge.py is missing from the app bundle"), log: "")
             return
         }
