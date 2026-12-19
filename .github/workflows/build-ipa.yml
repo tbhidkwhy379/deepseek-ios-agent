@@ -83,7 +83,7 @@ jobs:
       - name: Build the app (no code signing)
         run: |
           set -o pipefail
-          xcodebuild \
+          if ! xcodebuild \
             -project DeepSeekAgent.xcodeproj \
             -scheme DeepSeekAgent \
             -configuration Release \
@@ -96,7 +96,13 @@ jobs:
             CODE_SIGN_STYLE=Manual \
             DEVELOPMENT_TEAM="" \
             PROVISIONING_PROFILE_SPECIFIER="" \
-            build
+            build > /tmp/xcodebuild.log 2>&1; then
+            echo "===== XCODEBUILD TAIL ====="
+            tail -n 150 /tmp/xcodebuild.log
+            echo "===== XCODEBUILD ERRORS ====="
+            grep -i "error:" /tmp/xcodebuild.log | head -50 || true
+            exit 1
+          fi
 
       - name: Add the Python standard library and modules to the app
         run: |
