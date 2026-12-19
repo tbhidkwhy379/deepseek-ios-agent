@@ -23,6 +23,7 @@ targets:
       - path: DeepSeekAgentApp.swift
       - path: updater.swift
       - path: LinuxRuntimeManager.swift
+      - path: LoginPersistence.swift
       - path: PythonBridge.m
       - path: PythonBridge.h
       - path: ISHHost.m

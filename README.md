@@ -12,6 +12,7 @@ Credit to Claude and Freebuff. The Linux shell is based on [iSH](https://github.
 - **Shared workspace.** The guest's `/workspace` is the app's `Documents/workspace` folder. The Files app, the Linux shell, `da_bridge.py`, the agent's `/file` attachments and **Clear all files** all use that same folder.
 - **Runtime log.** Open ⚙ Settings and tap **Runtime log** to watch Linux boot output and first-start package installation live.
 - **GitHub access token.** Paste a token in ⚙ Settings. It is stored in the iOS Keychain and sent only to the local bridge for `/github` (`git push`, `gh`). The bridge hides it from command output and never shows it to the AI. Use a token with `repo` access, plus `workflow` if the agent edits workflow files, or a fine-grained token for the repositories you want.
+- **Saved DeepSeek login.** Your DeepSeek session cookies and local storage are saved securely in the iOS Keychain (with a private file fallback). They are restored on launch, so updating the IPA does not log you out.
 - **Agent inside DeepSeek.** The draggable 🤖 Agent panel reads command blocks, runs them through the local bridge, and returns results that start with `Result:`. Command results use `/py`, `/node`, `/linux`, `/github`, `/file` and `/compact`.
 - **Command replies.** The prompt tells DeepSeek to put `|~|` after a command block. The agent sees `|~|` and clicks DeepSeek's Stop button to end the reply.
 - **Send files as files.** `/file <path>` sends files from the workspace as real chat attachments, not pasted text. Each file must be under 8 MB.

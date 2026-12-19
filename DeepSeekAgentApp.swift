@@ -575,6 +575,8 @@ struct DeepSeekAgentApp: App {
         AntiDimKeeper.shared.start()
         // Boot the embedded Alpine Linux (iSH) runtime in the background.
         LinuxRuntimeManager.shared.start()
+        // Save the DeepSeek login periodically and when the app leaves the foreground.
+        DeepSeekLoginPersistence.startObserving()
         // Tier 1/2 update check on launch: async, non-blocking, short timeout.
         DispatchQueue.global(qos: .utility).async { DAUpdater.shared.checkAndApplyOnLaunch() }
     }
@@ -946,6 +948,8 @@ final class AgentController: NSObject, ObservableObject, WKNavigationDelegate, W
         }
         if phase != .ready { phase = .ready }
         injectAgent(into: webView)
+        // Save the DeepSeek login so an IPA update does not log the user out.
+        DeepSeekLoginPersistence.save(from: webView)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { DAUpdater.shared.checkAndNotify() }
         // Known iOS 26 problem: a freshly loaded WKWebView can stay blank until
         // it is loaded again. Look at the picture a moment later.
@@ -1289,6 +1293,12 @@ struct AgentWebView: UIViewRepresentable {
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore.default()   // keeps you logged in
+        // Restore saved local storage before DeepSeek's own scripts run.
+        if let script = DeepSeekLoginPersistence.localStorageRestoreScript() {
+            config.userContentController.addUserScript(WKUserScript(source: script,
+                                                                  injectionTime: .atDocumentStart,
+                                                                  forMainFrameOnly: true))
+        }
         config.allowsInlineMediaPlayback = true
         config.userContentController.addScriptMessageHandler(BridgeHandler(), contentWorld: world, name: "daBridge")
         config.userContentController.addScriptMessageHandler(NativeHandler(), contentWorld: world, name: "daNative")
@@ -1303,8 +1313,11 @@ struct AgentWebView: UIViewRepresentable {
         if #available(iOS 16.4, *) { webView.isInspectable = true }   // Safari Web Inspector from a Mac
         daActiveWebView = webView
         controller.attach(webView)
-        controller.beginLoading()
-        webView.load(URLRequest(url: START_URL))
+        // Restore saved cookies first, then load the page.
+        DeepSeekLoginPersistence.restoreCookies(into: webView.configuration.websiteDataStore) {
+            controller.beginLoading()
+            webView.load(URLRequest(url: START_URL))
+        }
         return webView
     }
 
