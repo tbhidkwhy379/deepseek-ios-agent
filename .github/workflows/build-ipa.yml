@@ -97,10 +97,10 @@ jobs:
             DEVELOPMENT_TEAM="" \
             PROVISIONING_PROFILE_SPECIFIER="" \
             build > /tmp/xcodebuild.log 2>&1; then
-            echo "===== XCODEBUILD TAIL ====="
-            tail -n 150 /tmp/xcodebuild.log
             echo "===== XCODEBUILD ERRORS ====="
-            grep -i "error:" /tmp/xcodebuild.log | head -50 || true
+            grep -i "error:" /tmp/xcodebuild.log | head -80 || true
+            echo "===== XCODEBUILD TAIL ====="
+            tail -n 40 /tmp/xcodebuild.log
             exit 1
           fi
 
