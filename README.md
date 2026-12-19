@@ -31,15 +31,27 @@ Latest release: **Version 1.0.7** — https://github.com/tbhidkwhy379/deepseek-i
 
 Older versions are still here: https://github.com/tbhidkwhy379/deepseek-ios-agent/releases
 
-## Install with SideStore
+## Install from source (AltStore / SideStore / LiveContainer)
 
-The IPA is unsigned, so you must sign it before you install it.
+You can install or update the app straight from the source URL inside a supported sideloader. This works as a download method on the following apps:
 
-1. Download `DeepSeekAgent-1.0.7.ipa` on your iPhone.
-2. Open SideStore and tap the **+** button.
-3. Pick the IPA file.
-4. SideStore signs the app with your Apple ID and installs it.
-5. Open the Settings app and trust the developer profile if iOS asks you to.
+- **AltStore** — add the source URL, then tap **Install** next to DeepSeek Agent.
+- **SideStore** — add the source URL, then tap **Install** next to DeepSeek Agent.
+- **LiveContainer** — add the source URL, then install DeepSeek Agent from the source list.
+
+Source URL:
+
+`https://raw.githubusercontent.com/tbhidkwhy379/deepseek-ios-agent/main/source.json`
+
+Steps:
+
+1. Open your sideloader app (AltStore, SideStore or LiveContainer).
+2. Add the source URL above.
+3. Find **DeepSeek Agent** in the source list.
+4. Tap **Install** (or **Get**) to download and sign the app.
+5. Trust the developer profile in iOS Settings if asked.
+
+Updates appear automatically in the sideloader when a new version is published.
 
 ## How to use
 
@@ -120,12 +132,6 @@ The workflow also builds `DeepSeekAgent-signed.ipa`. Set these repository secret
 - `APPLE_TEAM_ID`
 
 If these secrets are not set, the workflow creates an ad-hoc signed IPA for TrollStore or LiveContainer.
-
-## AltStore / SideStore / LiveContainer source
-
-Raw `source.json` URL:
-
-`https://raw.githubusercontent.com/tbhidkwhy379/deepseek-ios-agent/main/source.json`
 
 ## Disclaimer & Terms of Service
 
