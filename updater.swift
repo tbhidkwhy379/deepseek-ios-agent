@@ -229,8 +229,10 @@ final class DAUpdater: NSObject, URLSessionDownloadDelegate {
             if restartRequired {
                 InAppBridge.shared.restart()
             }
-            DispatchQueue.main.async {
-                daActiveWebView?.reload()
+            if hotCount > 0 {
+                DispatchQueue.main.async {
+                    daActiveWebView?.reload()
+                }
             }
             completion(["ok": true, "current": current, "latest": current,
                         "hasUpdate": hotCount > 0, "binaryUpdate": false, "notes": notes,
@@ -361,10 +363,13 @@ final class DAUpdater: NSObject, URLSessionDownloadDelegate {
         process(0)
     }
 
+    private var announcedBinaryUpdate = false
     func checkAndNotify() {
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            self?.check { result in
-                if (result["binaryUpdate"] as? Bool) == true {
+            self?.check { [weak self] result in
+                guard let self = self else { return }
+                if (result["binaryUpdate"] as? Bool) == true && !self.announcedBinaryUpdate {
+                    self.announcedBinaryUpdate = true
                     if let data = try? JSONSerialization.data(withJSONObject: result),
                        let text = String(data: data, encoding: .utf8) {
                         DAUpdater.presentJS("window.__daUpdateAvailable && window.__daUpdateAvailable(\(text));")
