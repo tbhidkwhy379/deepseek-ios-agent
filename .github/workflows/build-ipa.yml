@@ -245,13 +245,19 @@ jobs:
           python3 scripts/update_source_json.py "$VERSION"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add source.json update_manifest.json
-          if git diff --cached --quiet; then
-            echo "source.json and update_manifest.json already up to date"
-          else
-            git commit -m "Update source.json and update_manifest.json for v$VERSION"
-            git push origin HEAD:main
-          fi
+                      cp source.json /tmp/source.json.new
+            cp update_manifest.json /tmp/update_manifest.json.new
+            git fetch origin main
+            git checkout -B _publish origin/main
+            cp /tmp/source.json.new source.json
+            cp /tmp/update_manifest.json.new update_manifest.json
+            git add source.json update_manifest.json
+            if git diff --cached --quiet; then
+              echo "source.json and update_manifest.json already up to date"
+            else
+              git commit -m "Update source.json and update_manifest.json for v$VERSION"
+              git push origin HEAD:main
+            fi
           cp DeepSeekAgent.ipa "$IPA_UNSIGNED"
           if [ -f DeepSeekAgent-signed.ipa ]; then cp DeepSeekAgent-signed.ipa "$IPA_SIGNED"; fi
           git archive --format=zip --prefix="deepseek-ios-agent-$VERSION/" -o "$SOURCE" HEAD
