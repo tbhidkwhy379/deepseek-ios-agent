@@ -54,7 +54,7 @@
         <true/>
     </dict>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Talks to the bridge.py command runner on this device or your local network.</string>
+    <string>Talks to the da_bridge.py command runner on this device or your local network.</string>
 
     <!-- Show the app's files (the Python workspace) in the Files app. -->
     <key>UIFileSharingEnabled</key>
@@ -73,5 +73,12 @@
     <string>Location keeps the agent running while the app is in the background. The location is not sent anywhere.</string>
     <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
     <string>Location keeps the agent running while the app is in the background. The location is not sent anywhere.</string>
+
+    <!-- Let the app ask iOS whether a sideloader is installed. -->
+    <key>LSApplicationQueriesSchemes</key>
+    <array>
+        <string>altstore</string>
+        <string>sidestore</string>
+    </array>
 </dict>
 </plist>

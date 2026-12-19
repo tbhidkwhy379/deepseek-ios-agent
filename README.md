@@ -6,16 +6,19 @@ Credit to Claude and Freebuff. The Linux shell is based on [iSH](https://github.
 
 ## Features
 
-- **Embedded Alpine Linux terminal.** No separate iSH app is needed. The app boots the iSH Linux kernel inside itself, installs packages on first start, and runs `bridge.py` inside Alpine on `127.0.0.1:8765`.
+- **Embedded Alpine Linux terminal.** No separate iSH app is needed. The app boots the iSH Linux kernel inside itself, installs packages on first start, and runs `da_bridge.py` inside Alpine on `127.0.0.1:8765`.
 - **Tools that work out of the box.** `git`, `node`, `npm`, `python3`, and `pip`/`pip3`. On first start the app runs `apk update && apk add --no-cache git nodejs npm python3 py3-pip ca-certificates`.
 - **Working pip.** The rootfs sets `break-system-packages = true` in `/etc/pip.conf` and links `pip` to `pip3` if it is missing. `ca-certificates` and DNS (`/etc/resolv.conf`) are set up so HTTPS works for `pip install`, `npm`, and `git clone`. For compiled pip packages, run `apk add build-base python3-dev` in a `/linux` command.
-- **Shared workspace.** The guest's `/workspace` is the app's `Documents/workspace` folder. The Files app, the Linux shell, `bridge.py`, the agent's `/file` attachments and **Clear all files** all use that same folder.
+- **Shared workspace.** The guest's `/workspace` is the app's `Documents/workspace` folder. The Files app, the Linux shell, `da_bridge.py`, the agent's `/file` attachments and **Clear all files** all use that same folder.
 - **Runtime log.** Open ⚙ Settings and tap **Runtime log** to watch Linux boot output and first-start package installation live.
 - **GitHub access token.** Paste a token in ⚙ Settings. It is stored in the iOS Keychain and sent only to the local bridge for `/github` (`git push`, `gh`). The bridge hides it from command output and never shows it to the AI. Use a token with `repo` access, plus `workflow` if the agent edits workflow files, or a fine-grained token for the repositories you want.
 - **Agent inside DeepSeek.** The draggable 🤖 Agent panel reads command blocks, runs them through the local bridge, and returns results that start with `Result:`. Command results use `/py`, `/node`, `/linux`, `/github`, `/file` and `/compact`.
 - **Command replies.** The prompt tells DeepSeek to put `|~|` after a command block. The agent sees `|~|` and clicks DeepSeek's Stop button to end the reply.
 - **Send files as files.** `/file <path>` sends files from the workspace as real chat attachments, not pasted text. Each file must be under 8 MB.
-- **Clear all files.** Open ⚙ Settings and tap **Clear all files** twice. This deletes every file and folder in `/workspace`. Stop the agent first.
+- **Clear all files.** Open ⚙ Settings and tap **Clear all files** twice. This deletes user files in `/workspace` only; protected core and bridge files are kept. Stop the agent first.
+- **In-app updates.** Open ⚙ Settings → **Update** to check the latest GitHub release, read the notes, download the `.ipa`, and hand it to a sideloader or share sheet. Updates never delete workspace files.
+- **Keep screen awake.** Open ⚙ Settings and turn **Keep screen awake** on. It is on by default and turns off when the app is backgrounded.
+- **AltStore source.** Use `https://raw.githubusercontent.com/tbhidkwhy379/deepseek-ios-agent/main/source.json`.
 - **Background modes.** In ⚙ Settings, choose **Run in background**: **Off**, **Silent audio** or **Location**. Both audio and location keep the app awake when you leave it.
 - **Custom app icon.** Upload your own image to change the app icon.
 
@@ -75,6 +78,9 @@ apk add github-cli              # gh command
 | `/github <git or gh command>` | Runs git or the GitHub CLI in `/workspace`. Uses the saved token. |
 | `/file <path>` | Sends a workspace file to the chat as an attachment. |
 | `/compact <summary>` | Starts a new chat and continues from the summary. |
+| `/wait <seconds>` | Waits 1-300 seconds, then returns `Wait finished (<N>s)`. |
+| `/download <url> [path]` | Downloads one http(s) file into `/workspace` and waits. |
+| `/install <package...>` | Runs `apk add --no-cache` and waits for completion. |
 
 ## Build and release
 
@@ -103,6 +109,23 @@ xcodebuild -project DeepSeekAgent.xcodeproj -scheme DeepSeekAgent \
   CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="" build
 ```
 
+
+## Signed IPA secrets
+
+The workflow also builds `DeepSeekAgent-signed.ipa`. Set these repository secrets for a full Apple-signed build:
+
+- `APPLE_CERTIFICATE_P12_BASE64`
+- `APPLE_CERTIFICATE_PASSWORD`
+- `APPLE_PROVISIONING_PROFILE_BASE64`
+- `APPLE_TEAM_ID`
+
+If these secrets are not set, the workflow creates an ad-hoc signed IPA for TrollStore or LiveContainer.
+
+## AltStore / SideStore / LiveContainer source
+
+Raw `source.json` URL:
+
+`https://raw.githubusercontent.com/tbhidkwhy379/deepseek-ios-agent/main/source.json`
 
 ## Disclaimer & Terms of Service
 

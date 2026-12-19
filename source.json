@@ -1,0 +1,28 @@
+{
+  "name": "DeepSeek Agent",
+  "identifier": "com.deepseekagent.source",
+  "sourceURL": "https://raw.githubusercontent.com/tbhidkwhy379/deepseek-ios-agent/main/source.json",
+  "iconURL": "https://raw.githubusercontent.com/tbhidkwhy379/deepseek-ios-agent/main/app-icon.png",
+  "tintColor": "0A84FF",
+  "apps": [
+    {
+      "name": "DeepSeek Agent",
+      "bundleIdentifier": "com.deepseekagent.app",
+      "developerName": "tbhidkwhy379",
+      "subtitle": "Coding agent for iPhone",
+      "localizedDescription": "DeepSeek Agent runs a Linux workspace, shell tools, and an in-app coding agent on iOS.",
+      "iconURL": "https://raw.githubusercontent.com/tbhidkwhy379/deepseek-ios-agent/main/app-icon.png",
+      "tintColor": "0A84FF",
+      "versions": [
+        {
+          "version": "1.1.0",
+          "date": "2026-12-19",
+          "localizedDescription": "Added /wait, /download, /install, protected workspace cleanup, anti-dim, in-app updater, signed IPA workflow, and cleanup workflow.",
+          "downloadURL": "https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/latest/download/DeepSeekAgent-1.1.0.ipa",
+          "size": 0
+        }
+      ]
+    }
+  ],
+  "news": []
+}

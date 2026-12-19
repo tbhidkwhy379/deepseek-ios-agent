@@ -3,20 +3,20 @@
 //  main.js  -  the agent: UI panel, response watcher, command loop, compaction
 // ----------------------------------------------------------------------------
 //  Loaded AFTER config.js, parser.js and deepseek.js (the iOS app injects them
-//  in that order), so ZS, ZSParse and ZSProvider already exist here.
+//  in that order), so DA, DAParse and DAProvider already exist here.
 //
 //  What happens, in plain words:
 //   1. You tap "Start". The agent sends the system prompt to DeepSeek.
 //   2. You type a task. The agent watches DeepSeek's reply.
-//   3. When the reply contains a ###ZS### block (e.g. /linux ls -la) the agent
-//      sends it to bridge.py, gets [EXIT_CODE]/[STDOUT]/[STDERR] back and
+//   3. When the reply contains a ###DA### block (e.g. /linux ls -la) the agent
+//      sends it to da_bridge.py, gets [EXIT_CODE]/[STDOUT]/[STDERR] back and
 //      sends that to DeepSeek as the next message. Repeat.
 //   4. After CONFIG.COMPACT_AFTER_TURNS tool runs it asks DeepSeek for a
 //      /compact summary, opens a New Chat, re-enables DeepThink, pastes the
 //      system prompt + summary and carries on. Files stay in /workspace.
 //   5. Between automated messages it waits a random 3-5 seconds.
 //
-//  Derived from ZeroScript-Free v1.9.2 (core/main.js, GPL-3.0). The response
+//  Derived from DeepSeek Agent v1.9.2 (core/main.js, GPL-3.0). The response
 //  watcher (waitForResponse), the tab-visibility parking, the "executed turn"
 //  memory and the truncation/continue handling are ported from there.
 //  Removed: Roblox/MCP tools, chips/camouflage, skills, Ko-fi, extension APIs.
@@ -24,16 +24,16 @@
 (() => {
   "use strict";
   // Never load twice (the app may inject on every page load).
-  if (window.__zsAgentLoaded) return;
+  if (window.__daAgentLoaded) return;
   if (!/(^|\.)deepseek\.com$/.test(location.hostname)) return;
-  window.__zsAgentLoaded = true;
+  window.__daAgentLoaded = true;
 
-  const P = ZSProvider;
+  const P = DAProvider;
   const T = P.timings;
-  const CFG = ZS.CONFIG;
+  const CFG = DA.CONFIG;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  // ── Diagnostics: a small ring buffer, readable as window.__zsDiag ─────────
+  // ── Diagnostics: a small ring buffer, readable as window.__daDiag ─────────
   const _diag = [];
   function diag(event, data) {
     let snap = {};
@@ -41,8 +41,8 @@
     const e = { iso: new Date().toISOString().slice(11, 23), event, data: data || null, snap };
     _diag.push(e);
     if (_diag.length > 300) _diag.shift();
-    try { console.log("[zs-diag]", e.iso, event, JSON.stringify({ ...data, ...snap })); } catch {}
-    try { window.__zsDiag = _diag; } catch {}
+    try { console.log("[da-diag]", e.iso, event, JSON.stringify({ ...data, ...snap })); } catch {}
+    try { window.__daDiag = _diag; } catch {}
   }
   P.init({ diag });
 
@@ -67,14 +67,14 @@
   };
 
   // ── Small persistent storage (survives a page reload) ─────────────────────
-  const LS_STARTED = "zsAgent.startedKeys";
-  const LS_PENDING = "zsAgent.pendingBoot";
+  const LS_STARTED = "daAgent.startedKeys";
+  const LS_PENDING = "daAgent.pendingBoot";
   const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
   const lsDel = (k) => { try { localStorage.removeItem(k); } catch {} };
 
   // ── User settings (saved in localStorage; change them in the ⚙ panel) ────
-  const LS_SETTINGS = "zsAgent.settings";
+  const LS_SETTINGS = "daAgent.settings";
   const SET_DEFAULTS = {
     enabled: true,
     autoCompact: CFG.COMPACT_AFTER_TURNS,
@@ -84,6 +84,7 @@
     maxResultChars: CFG.MAX_RESULT_CHARS,
     customInstructions: "",
     backgroundMode: "off",
+    keepScreenAwake: true,
   };
   const SET = sanitizeSettings({ ...SET_DEFAULTS, ...lsGet(LS_SETTINGS, {}) });
   function sanitizeSettings(s) {
@@ -95,6 +96,7 @@
     const min = num(s.delayMinS, 0, 120, SET_DEFAULTS.delayMinS);
     const max = Math.max(min, num(s.delayMaxS, 0, 120, SET_DEFAULTS.delayMaxS));
     const backgroundMode = ["off", "audio", "location"].includes(s.backgroundMode) ? s.backgroundMode : "off";
+    const keepScreenAwake = s.keepScreenAwake !== false;
     return {
       enabled: s.enabled !== false,
       autoCompact: num(s.autoCompact, 1, 200, SET_DEFAULTS.autoCompact),
@@ -104,6 +106,7 @@
       maxResultChars: num(s.maxResultChars, 1000, 150000, SET_DEFAULTS.maxResultChars),
       customInstructions: String(s.customInstructions == null ? "" : s.customInstructions).slice(0, 4000),
       backgroundMode,
+      keepScreenAwake,
     };
   }
   function applySettings() {
@@ -130,15 +133,15 @@
   // The prompt tells the model to write |~| on its own line after a command
   // block. When the reply ends with it, we click DeepSeek's Stop button so the
   // reply ends at once, and use the text before the marker.
-  const END_MARKER = ZS.END_MARKER || "|~|";
+  const END_MARKER = DA.END_MARKER || "|~|";
   function hasEndMarker(text) {
     const t = String(text || "").replace(/\r/g, "").trimEnd();
     if (!t.endsWith(END_MARKER)) return false;
     const before = t.slice(0, -END_MARKER.length);
-    if (!ZSParse.hasToolSignature(before)) return true;   // no block: plain answer
+    if (!DAParse.hasToolSignature(before)) return true;   // no block: plain answer
     // With a command block, the marker must come after the block's END marker.
-    const starts = [...before.matchAll(/###\s*ZS\s*###/gi)].map((m) => m.index);
-    const ends = [...before.matchAll(/###\s*END[_\-\s]?ZS\s*###/gi)].map((m) => m.index);
+    const starts = [...before.matchAll(/###\s*DA\s*###/gi)].map((m) => m.index);
+    const ends = [...before.matchAll(/###\s*END[_\-\s]?DA\s*###/gi)].map((m) => m.index);
     return starts.length > 0 && ends.length > 0 && ends[ends.length - 1] > starts[starts.length - 1];
   }
   function stripEndMarker(text) {
@@ -150,7 +153,7 @@
   // ── Native app settings (background mode) ───────────────────────────────
   const BG_LABELS = { off: "Off", audio: "Silent audio", location: "Location" };
   function nativeHandler() {
-    return window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.zsNative;
+    return window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.daNative;
   }
   async function nativeCall(payload) {
     const h = nativeHandler();
@@ -163,15 +166,15 @@
   // ════════════════════════════════════════════════════════════════════════
   // In the iOS app the page cannot call http://127.0.0.1 itself (WebKit blocks
   // it from an https page), so the request goes through the Swift app, which
-  // talks to bridge.py and returns the text.
+  // talks to da_bridge.py and returns the text.
   async function bridgeCall(path, body) {
-    const native = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.zsBridge;
+    const native = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.daBridge;
     if (native) return String(await native.postMessage({ path, body: body || {} }));
-    // Fallback for desktop testing (bridge.py allows chat.deepseek.com as origin).
+    // Fallback for desktop testing (da_bridge.py allows chat.deepseek.com as origin).
     const isGet = path === "/health";
     const res = await fetch(CFG.BRIDGE_URL + path, {
       method: isGet ? "GET" : "POST",
-      headers: { "Content-Type": "application/json", "X-ZS-Agent": "1" },
+      headers: { "Content-Type": "application/json", "X-DA-Agent": "1" },
       body: isGet ? undefined : JSON.stringify(body || {}),
     });
     return await res.text();
@@ -196,128 +199,141 @@
     function css() {
       const s = document.createElement("style");
       s.textContent = `
-      #zs-root{position:fixed;top:calc(env(safe-area-inset-top,0px) + 6px);right:6px;z-index:2147483647;
+      #da-root{position:fixed;top:calc(env(safe-area-inset-top,0px) + 6px);right:6px;z-index:2147483647;
         width:min(94vw,340px);pointer-events:none;
         font:13px/1.35 -apple-system,system-ui,sans-serif;color:#f2f2f7;}
-      #zs-pill{float:right;background:#1c1c1ee6;border:1px solid #ffffff30;border-radius:18px;padding:6px 11px;
+      #da-pill{float:right;background:#1c1c1ee6;border:1px solid #ffffff30;border-radius:18px;padding:6px 11px;
         font-weight:600;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
         pointer-events:auto;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;}
-      #zs-pill:active{cursor:grabbing}
-      #zs-box{clear:both;margin-top:6px;background:#1c1c1ef2;border:1px solid #ffffff30;border-radius:14px;padding:10px;
+      #da-pill:active{cursor:grabbing}
+      #da-box{clear:both;margin-top:6px;background:#1c1c1ef2;border:1px solid #ffffff30;border-radius:14px;padding:10px;
         backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 6px 24px #0007;pointer-events:auto;}
-      #zs-box[hidden]{display:none}
-      #zs-status{font-weight:600;margin-bottom:2px;word-break:break-word}
-      #zs-count{opacity:.7;font-size:12px;margin-bottom:8px}
-      #zs-btns,#zs-set-actions{display:flex;gap:6px;flex-wrap:wrap}
-      #zs-btns button,#zs-set-actions button{flex:1 1 auto;background:#3a3a3c;color:#fff;border:0;border-radius:9px;padding:8px 10px;font:600 13px -apple-system,system-ui,sans-serif}
-      #zs-btns button.zs-go,#zs-set-actions button.zs-go{background:#0a84ff}
-      #zs-btns button.zs-stop{background:#ff453a}
-      #zs-btns button:disabled,#zs-set-actions button:disabled{opacity:.35}
-      #zs-set-btn{flex:0 0 auto;min-width:38px}
-      #zs-settings{margin-top:8px;padding-top:8px;border-top:1px solid #ffffff26;display:flex;flex-direction:column;gap:6px}
-      #zs-settings[hidden]{display:none}
-      #zs-settings label{display:flex;flex-direction:column;gap:2px;font-size:12px;opacity:.95}
-      #zs-settings label.zs-check{flex-direction:row;align-items:center;gap:6px;font-size:13px;font-weight:600}
-      #zs-settings input[type=number],#zs-settings input[type=password],#zs-settings input[type=text],#zs-settings textarea,#zs-settings select{background:#2c2c2e;color:#fff;border:1px solid #ffffff30;
+      #da-box[hidden]{display:none}
+      #da-status{font-weight:600;margin-bottom:2px;word-break:break-word}
+      #da-count{opacity:.7;font-size:12px;margin-bottom:8px}
+      #da-btns,#da-set-actions{display:flex;gap:6px;flex-wrap:wrap}
+      #da-btns button,#da-set-actions button{flex:1 1 auto;background:#3a3a3c;color:#fff;border:0;border-radius:9px;padding:8px 10px;font:600 13px -apple-system,system-ui,sans-serif}
+      #da-btns button.da-go,#da-set-actions button.da-go{background:#0a84ff}
+      #da-btns button.da-stop{background:#ff453a}
+      #da-btns button:disabled,#da-set-actions button:disabled{opacity:.35}
+      #da-set-btn{flex:0 0 auto;min-width:38px}
+      #da-settings{margin-top:8px;padding-top:8px;border-top:1px solid #ffffff26;display:flex;flex-direction:column;gap:6px}
+      #da-settings[hidden]{display:none}
+      #da-settings label{display:flex;flex-direction:column;gap:2px;font-size:12px;opacity:.95}
+      #da-settings label.da-check{flex-direction:row;align-items:center;gap:6px;font-size:13px;font-weight:600}
+      #da-settings input[type=number],#da-settings input[type=password],#da-settings input[type=text],#da-settings textarea,#da-settings select{background:#2c2c2e;color:#fff;border:1px solid #ffffff30;
         border-radius:7px;padding:6px 8px;font:13px -apple-system,system-ui,sans-serif;width:100%;box-sizing:border-box}
-      #zs-settings textarea{resize:vertical;min-height:54px}
-      #zs-token-note{font-size:11px;opacity:.65;line-height:1.3}
-      #zs-log{position:fixed;left:4vw;right:4vw;top:10vh;max-height:78vh;z-index:2147483647;pointer-events:auto;background:#1c1c1ef7;border:1px solid #ffffff40;border-radius:14px;padding:10px;display:flex;flex-direction:column;gap:6px;box-shadow:0 8px 30px #000a;font:13px/1.35 -apple-system,system-ui,sans-serif;color:#f2f2f7}
-      #zs-log[hidden]{display:none}
-      #zs-log-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
-      #zs-log-close{background:#3a3a3c;color:#fff;border:0;border-radius:8px;padding:5px 10px;font:600 12px -apple-system,system-ui,sans-serif}
-      #zs-log-state{font-size:11px;opacity:.75;word-break:break-word}
-      #zs-log-text{margin:0;white-space:pre-wrap;word-break:break-word;overflow:auto;font:11px/1.35 ui-monospace,Menlo,monospace;flex:1 1 auto;min-height:120px;max-height:60vh;-webkit-user-select:text;user-select:text}
-      #zs-settings input[type=checkbox]{width:18px;height:18px;accent-color:#0a84ff}
-      #zs-settings .zs-two{display:flex;gap:6px}
-      #zs-settings .zs-two label{flex:1 1 0}
-      #zs-bg-note{font-size:11px;opacity:.65;line-height:1.3}
-      #zs-clear-files{background:#ff453a;color:#fff;border:0;border-radius:9px;padding:8px 10px;font:600 13px -apple-system,system-ui,sans-serif}
-      #zs-clear-files:disabled{opacity:.4}
-      #zs-msg{margin-top:8px;padding:8px;border-radius:9px;background:#2c2c2e;white-space:pre-wrap;word-break:break-word}
-      #zs-msg[hidden]{display:none} #zs-msg.warn{background:#4a3410} #zs-msg.err{background:#4a1a18}
-      #zs-msg b{display:block;margin-bottom:2px}`;
+      #da-settings textarea{resize:vertical;min-height:54px}
+      #da-token-note{font-size:11px;opacity:.65;line-height:1.3}
+      #da-log{position:fixed;left:4vw;right:4vw;top:10vh;max-height:78vh;z-index:2147483647;pointer-events:auto;background:#1c1c1ef7;border:1px solid #ffffff40;border-radius:14px;padding:10px;display:flex;flex-direction:column;gap:6px;box-shadow:0 8px 30px #000a;font:13px/1.35 -apple-system,system-ui,sans-serif;color:#f2f2f7}
+      #da-log[hidden]{display:none}
+      #da-log-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+      #da-log-close{background:#3a3a3c;color:#fff;border:0;border-radius:8px;padding:5px 10px;font:600 12px -apple-system,system-ui,sans-serif}
+      #da-log-state{font-size:11px;opacity:.75;word-break:break-word}
+      #da-log-text{margin:0;white-space:pre-wrap;word-break:break-word;overflow:auto;font:11px/1.35 ui-monospace,Menlo,monospace;flex:1 1 auto;min-height:120px;max-height:60vh;-webkit-user-select:text;user-select:text}
+      #da-settings input[type=checkbox]{width:18px;height:18px;accent-color:#0a84ff}
+      #da-settings .da-two{display:flex;gap:6px}
+      #da-settings .da-two label{flex:1 1 0}
+      #da-bg-note{font-size:11px;opacity:.65;line-height:1.3}
+      #da-clear-files{background:#ff453a;color:#fff;border:0;border-radius:9px;padding:8px 10px;font:600 13px -apple-system,system-ui,sans-serif}
+      #da-clear-files:disabled{opacity:.4}
+      #da-msg{margin-top:8px;padding:8px;border-radius:9px;background:#2c2c2e;white-space:pre-wrap;word-break:break-word}
+      #da-msg[hidden]{display:none} #da-msg.warn{background:#4a3410} #da-msg.err{background:#4a1a18}
+      #da-msg b{display:block;margin-bottom:2px}`;
       (document.head || document.documentElement).appendChild(s);
     }
 
     function build() {
-      if (document.getElementById("zs-root")) return;
+      if (document.getElementById("da-root")) return;
       css();
-      root = document.createElement("div"); root.id = "zs-root";
+      root = document.createElement("div"); root.id = "da-root";
       root.innerHTML = `
-        <div id="zs-pill">🤖 Agent</div>
-        <div id="zs-box" hidden>
-          <div id="zs-status">Idle</div>
-          <div id="zs-count"></div>
-          <div id="zs-btns">
-            <button id="zs-start" class="zs-go">Start</button>
-            <button id="zs-stop" class="zs-stop" disabled>Stop</button>
-            <button id="zs-compact">Compact</button>
-            <button id="zs-health">Bridge?</button>
-            <button id="zs-set-btn" title="Settings">⚙</button>
+        <div id="da-pill">🤖 Agent</div>
+        <div id="da-box" hidden>
+          <div id="da-status">Idle</div>
+          <div id="da-count"></div>
+          <div id="da-btns">
+            <button id="da-start" class="da-go">Start</button>
+            <button id="da-stop" class="da-stop" disabled>Stop</button>
+            <button id="da-compact">Compact</button>
+            <button id="da-health">Bridge?</button>
+            <button id="da-set-btn" title="Settings">⚙</button>
+            <button id="da-updates-btn" title="Check for updates">Update</button>
           </div>
-          <div id="zs-settings" hidden>
-            <label class="zs-check"><input type="checkbox" id="zs-set-enabled"> Agent enabled</label>
-            <label>Auto-compact after (tool runs)<input type="number" id="zs-set-compact" min="1" max="200" step="1"></label>
-            <label>Command timeout (seconds)<input type="number" id="zs-set-timeout" min="5" max="3600" step="5"></label>
-            <label>Max result characters<input type="number" id="zs-set-maxchars" min="1000" max="150000" step="1000"></label>
-            <div class="zs-two">
-              <label>Pause min (s)<input type="number" id="zs-set-dmin" min="0" max="120" step="0.5"></label>
-              <label>Pause max (s)<input type="number" id="zs-set-dmax" min="0" max="120" step="0.5"></label>
+          <div id="da-settings" hidden>
+            <label class="da-check"><input type="checkbox" id="da-set-enabled"> Agent enabled</label>
+            <label class="da-check"><input type="checkbox" id="da-set-antidim"> Keep screen awake</label>
+            <label>Auto-compact after (tool runs)<input type="number" id="da-set-compact" min="1" max="200" step="1"></label>
+            <label>Command timeout (seconds)<input type="number" id="da-set-timeout" min="5" max="3600" step="5"></label>
+            <label>Max result characters<input type="number" id="da-set-maxchars" min="1000" max="150000" step="1000"></label>
+            <div class="da-two">
+              <label>Pause min (s)<input type="number" id="da-set-dmin" min="0" max="120" step="0.5"></label>
+              <label>Pause max (s)<input type="number" id="da-set-dmax" min="0" max="120" step="0.5"></label>
             </div>
             <label>Run in background
-              <select id="zs-set-background">
+              <select id="da-set-background">
                 <option value="off">Off</option>
                 <option value="audio">Silent audio</option>
                 <option value="location">Location</option>
               </select>
             </label>
-            <div id="zs-bg-note">Silent audio plays a quiet loop. Location uses the phone's location and shows a blue arrow. Both keep the agent running when you leave the app.</div>
+            <div id="da-bg-note">Silent audio plays a quiet loop. Location uses the phone's location and shows a blue arrow. Both keep the agent running when you leave the app.</div>
             <label>GitHub access token (optional)
-              <input type="password" id="zs-set-token" placeholder="ghp_… or github_pat_…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+              <input type="password" id="da-set-token" placeholder="ghp_… or github_pat_…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
             </label>
-            <div id="zs-token-note">GitHub token: checking…</div>
-            <div id="zs-set-actions">
-              <button id="zs-runtime-log" type="button">Runtime log</button>
-              <button id="zs-token-clear" type="button">Clear token</button>
+            <div id="da-token-note">GitHub token: checking…</div>
+            <div id="da-set-actions">
+              <button id="da-runtime-log" type="button">Runtime log</button>
+              <button id="da-token-clear" type="button">Clear token</button>
             </div>
-            <label>Extra instructions (optional)<textarea id="zs-set-custom" rows="3" placeholder="Extra rules for the agent"></textarea></label>
-            <div id="zs-set-actions">
-              <button id="zs-set-save" class="zs-go">Save</button>
-              <button id="zs-set-reset">Reset</button>
+            <label>Extra instructions (optional)<textarea id="da-set-custom" rows="3" placeholder="Extra rules for the agent"></textarea></label>
+            <div id="da-set-actions">
+              <button id="da-set-save" class="da-go">Save</button>
+              <button id="da-set-reset">Reset</button>
             </div>
-            <button id="zs-clear-files">Clear all files</button>
+            <div id="da-update-panel" hidden style="margin-top:8px;padding-top:8px;border-top:1px solid #ffffff26;display:flex;flex-direction:column;gap:6px">
+              <div id="da-update-status" style="font-size:12px;opacity:.9">No update checked yet.</div>
+              <pre id="da-update-notes" style="max-height:120px;overflow:auto;font-size:11px;white-space:pre-wrap;margin:0"></pre>
+              <div id="da-update-progress" style="height:6px;background:#2c2c2e;border-radius:4px;overflow:hidden;display:none"><div id="da-update-bar" style="height:100%;width:0%;background:#0a84ff"></div></div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button id="da-check-updates" type="button">Check for updates</button>
+                <button id="da-download-update" type="button" disabled>Download update</button>
+                <button id="da-open-installer" type="button" disabled>Open installer</button>
+              </div>
+            </div>
+            <button id="da-clear-files">Clear all files</button>
           </div>
-          <div id="zs-msg" hidden></div>
+          <div id="da-msg" hidden></div>
         </div>
-        <div id="zs-log" hidden>
-          <div id="zs-log-top"><b>Alpine Linux runtime (embedded iSH)</b><button id="zs-log-close" type="button">Close</button></div>
-          <div id="zs-log-state">Loading…</div>
-          <pre id="zs-log-text"></pre>
+        <div id="da-log" hidden>
+          <div id="da-log-top"><b>Alpine Linux runtime (embedded iSH)</b><button id="da-log-close" type="button">Close</button></div>
+          <div id="da-log-state">Loading…</div>
+          <pre id="da-log-text"></pre>
         </div>`;
       document.body.appendChild(root);
-      pill = root.querySelector("#zs-pill"); box = root.querySelector("#zs-box");
+      pill = root.querySelector("#da-pill"); box = root.querySelector("#da-box");
       pill.title = "Drag to move. Tap to open.";
-      statusEl = root.querySelector("#zs-status"); countEl = root.querySelector("#zs-count");
-      msgEl = root.querySelector("#zs-msg");
-      btnStart = root.querySelector("#zs-start"); btnStop = root.querySelector("#zs-stop");
-      btnCompact = root.querySelector("#zs-compact");
-      const setBtn = root.querySelector("#zs-set-btn");
-      const setPanel = root.querySelector("#zs-settings");
-      const fEnabled = root.querySelector("#zs-set-enabled");
-      const fCompact = root.querySelector("#zs-set-compact");
-      const fTimeout = root.querySelector("#zs-set-timeout");
-      const fMaxChars = root.querySelector("#zs-set-maxchars");
-      const fMin = root.querySelector("#zs-set-dmin");
-      const fMax = root.querySelector("#zs-set-dmax");
-      const fCustom = root.querySelector("#zs-set-custom");
-      const fBackground = root.querySelector("#zs-set-background");
-      const bgNote = root.querySelector("#zs-bg-note");
-      const fToken = root.querySelector("#zs-set-token");
-      const tokenNote = root.querySelector("#zs-token-note");
-      const logEl = root.querySelector("#zs-log");
-      const logState = root.querySelector("#zs-log-state");
-      const logText = root.querySelector("#zs-log-text");
+      statusEl = root.querySelector("#da-status"); countEl = root.querySelector("#da-count");
+      msgEl = root.querySelector("#da-msg");
+      btnStart = root.querySelector("#da-start"); btnStop = root.querySelector("#da-stop");
+      btnCompact = root.querySelector("#da-compact");
+      const setBtn = root.querySelector("#da-set-btn");
+      const setPanel = root.querySelector("#da-settings");
+      const fEnabled = root.querySelector("#da-set-enabled");
+      const fCompact = root.querySelector("#da-set-compact");
+      const fTimeout = root.querySelector("#da-set-timeout");
+      const fMaxChars = root.querySelector("#da-set-maxchars");
+      const fMin = root.querySelector("#da-set-dmin");
+      const fMax = root.querySelector("#da-set-dmax");
+      const fCustom = root.querySelector("#da-set-custom");
+      const fBackground = root.querySelector("#da-set-background");
+      const fAntiDim = root.querySelector("#da-set-antidim");
+      const bgNote = root.querySelector("#da-bg-note");
+      const fToken = root.querySelector("#da-set-token");
+      const tokenNote = root.querySelector("#da-token-note");
+      const logEl = root.querySelector("#da-log");
+      const logState = root.querySelector("#da-log-state");
+      const logText = root.querySelector("#da-log-text");
       let tokenSaved = false;
       let logTimer = null;
       const refreshTokenStatus = async () => {
@@ -359,8 +375,8 @@
         clearInterval(logTimer);
         logTimer = null;
       };
-      root.querySelector("#zs-runtime-log").addEventListener("click", openRuntimeLog);
-      root.querySelector("#zs-log-close").addEventListener("click", closeRuntimeLog);
+      root.querySelector("#da-runtime-log").addEventListener("click", openRuntimeLog);
+      root.querySelector("#da-log-close").addEventListener("click", closeRuntimeLog);
       const fillSettings = () => {
         fEnabled.checked = SET.enabled;
         fCompact.value = SET.autoCompact;
@@ -370,11 +386,13 @@
         fMax.value = SET.delayMaxS;
         fCustom.value = SET.customInstructions;
         fBackground.value = SET.backgroundMode;
+        fAntiDim.checked = SET.keepScreenAwake;
       };
       // The background mode lives in the native app. Read it once at start.
       if (!nativeHandler()) {
         fBackground.disabled = true;
         bgNote.textContent = "Background mode works in the iOS app only.";
+        fAntiDim.disabled = true;
       } else {
         nativeCall({ action: "getBackground" }).then((res) => {
           if (res && res.mode && BG_LABELS[res.mode]) {
@@ -383,7 +401,26 @@
             fBackground.value = SET.backgroundMode;
           }
         });
+        nativeCall({ action: "getAntiDim" }).then((res) => {
+          if (res && typeof res.enabled === "boolean") {
+            SET.keepScreenAwake = res.enabled;
+            lsSet(LS_SETTINGS, SET);
+            fAntiDim.checked = SET.keepScreenAwake;
+          }
+        });
       }
+      fAntiDim.addEventListener("change", async () => {
+        SET.keepScreenAwake = fAntiDim.checked;
+        saveSettings();
+        if (nativeHandler()) {
+          const res = await nativeCall({ action: "setAntiDim", enabled: SET.keepScreenAwake });
+          if (res && typeof res.enabled === "boolean") {
+            SET.keepScreenAwake = res.enabled;
+            saveSettings();
+            fAntiDim.checked = SET.keepScreenAwake;
+          }
+        }
+      });
       setBtn.addEventListener("click", () => {
         setPanel.hidden = !setPanel.hidden;
         if (!setPanel.hidden) { fillSettings(); refreshTokenStatus(); }
@@ -397,7 +434,7 @@
         syncSession();
         toast(SET.enabled ? "Agent turned on." : "Agent turned off.");
       });
-      root.querySelector("#zs-set-save").addEventListener("click", async () => {
+      root.querySelector("#da-set-save").addEventListener("click", async () => {
         SET.autoCompact = fCompact.value;
         SET.commandTimeoutS = fTimeout.value;
         SET.maxResultChars = fMaxChars.value;
@@ -429,14 +466,14 @@
           toast(tokenMsg || "Settings saved.");
         }
       });
-      root.querySelector("#zs-token-clear").addEventListener("click", async () => {
+      root.querySelector("#da-token-clear").addEventListener("click", async () => {
         if (!nativeHandler()) return;
         const tr = await nativeCall({ action: "setToken", token: "" });
         fToken.value = "";
         refreshTokenStatus();
         toast((tr && tr.message) || "GitHub token cleared.");
       });
-      root.querySelector("#zs-set-reset").addEventListener("click", async () => {
+      root.querySelector("#da-set-reset").addEventListener("click", async () => {
         Object.assign(SET, SET_DEFAULTS, { enabled: SET.enabled });
         saveSettings();
         fillSettings();
@@ -451,7 +488,7 @@
       });
       // Clear all files: first tap arms it, second tap deletes (no JS confirm,
       // because WKWebView does not show confirm() without extra delegate code).
-      const clearBtn = root.querySelector("#zs-clear-files");
+      const clearBtn = root.querySelector("#da-clear-files");
       let clearArmed = 0;
       clearBtn.addEventListener("click", async () => {
         if (A.running || A.starting || A.compacting) {
@@ -477,6 +514,72 @@
           clearBtn.textContent = "Clear all files";
         }
       });
+      const updatePanel = root.querySelector("#da-update-panel");
+      const updateStatus = root.querySelector("#da-update-status");
+      const updateNotes = root.querySelector("#da-update-notes");
+      const updateProgress = root.querySelector("#da-update-progress");
+      const updateBar = root.querySelector("#da-update-bar");
+      const checkUpdatesBtn = root.querySelector("#da-check-updates");
+      const downloadUpdateBtn = root.querySelector("#da-download-update");
+      const openInstallerBtn = root.querySelector("#da-open-installer");
+      const updatesBtn = root.querySelector("#da-updates-btn");
+      let lastUpdate = null;
+      window.__daUpdateProgress = (pct) => {
+        updateProgress.style.display = "block";
+        updateBar.style.width = Math.max(0, Math.min(100, Number(pct) || 0)) + "%";
+      };
+      window.__daUpdateAvailable = (result) => {
+        try { lastUpdate = result; } catch {}
+        updateStatus.textContent = `Update available: ${result.latest} (current ${result.current})`;
+        updateNotes.textContent = result.notes || "";
+        updatePanel.hidden = false;
+        downloadUpdateBtn.disabled = false;
+      };
+      const toggleUpdatePanel = () => { updatePanel.hidden = !updatePanel.hidden; };
+      const checkUpdates = async () => {
+        if (!nativeHandler()) { toast("Updates work in the iOS app only."); return; }
+        updateStatus.textContent = "Checking for updates…";
+        updatePanel.hidden = false;
+        const res = await nativeCall({ action: "checkUpdates" });
+        if (!res || !res.ok) {
+          updateStatus.textContent = "Could not check updates: " + ((res && res.error) || "unknown error");
+          return;
+        }
+        lastUpdate = res;
+        if (res.hasUpdate) {
+          updateStatus.textContent = `Update available: ${res.latest} (current ${res.current})`;
+          updateNotes.textContent = res.notes || "";
+          downloadUpdateBtn.disabled = false;
+        } else {
+          updateStatus.textContent = `Up to date (${res.current})`;
+          updateNotes.textContent = "";
+          downloadUpdateBtn.disabled = true;
+          openInstallerBtn.disabled = true;
+        }
+      };
+      const downloadUpdate = async () => {
+        if (!nativeHandler() || !lastUpdate) return;
+        downloadUpdateBtn.disabled = true;
+        openInstallerBtn.disabled = true;
+        updateProgress.style.display = "block";
+        updateBar.style.width = "0%";
+        updateStatus.textContent = "Downloading update…";
+        const res = await nativeCall({ action: "downloadUpdate" });
+        if (!res || !res.ok) {
+          updateStatus.textContent = "Download failed: " + ((res && res.error) || "unknown error");
+          downloadUpdateBtn.disabled = false;
+          return;
+        }
+        updateStatus.textContent = `Downloaded ${res.version || lastUpdate.latest}`;
+        openInstallerBtn.disabled = false;
+        openInstallerBtn.onclick = async () => {
+          await nativeCall({ action: "openInstaller", filePath: res.filePath, ipaURL: res.ipaURL || lastUpdate.ipaURL });
+        };
+      };
+      updatesBtn.addEventListener("click", toggleUpdatePanel);
+      checkUpdatesBtn.addEventListener("click", checkUpdates);
+      downloadUpdateBtn.addEventListener("click", downloadUpdate);
+
       // Drag the panel by its pill. A tap still opens and closes the box.
       clampPos = () => {
         if (!root.style.left) return;
@@ -490,9 +593,9 @@
       };
       savePos = () => {
         if (!root.style.left) return;
-        lsSet("zsAgent.uiPos", { left: parseFloat(root.style.left) || 0, top: parseFloat(root.style.top) || 0 });
+        lsSet("daAgent.uiPos", { left: parseFloat(root.style.left) || 0, top: parseFloat(root.style.top) || 0 });
       };
-      const savedPos = lsGet("zsAgent.uiPos", null);
+      const savedPos = lsGet("daAgent.uiPos", null);
       if (savedPos && Number.isFinite(savedPos.left) && Number.isFinite(savedPos.top)) {
         root.style.left = savedPos.left + "px";
         root.style.top = savedPos.top + "px";
@@ -545,7 +648,7 @@
       btnStart.addEventListener("click", () => startSession());
       btnStop.addEventListener("click", () => stopLoop());
       btnCompact.addEventListener("click", () => manualCompact());
-      root.querySelector("#zs-health").addEventListener("click", async () => {
+      root.querySelector("#da-health").addEventListener("click", async () => {
         const h = await bridgeHealth();
         if (!h.ok) return banner("err", "Bridge not reachable",
           "The Linux runtime may still be starting, or the in-app Python bridge did not start: " + (h.error || "unknown error") +
@@ -709,7 +812,7 @@
   // ════════════════════════════════════════════════════════════════════════
   //  RESPONSE WATCHER  (decides when DeepSeek is really DONE)
   // ════════════════════════════════════════════════════════════════════════
-  // Ported from ZeroScript. It combines: the stop-button glyph, the
+  // Ported from DeepSeek Agent. It combines: the stop-button glyph, the
   // text-growth meter, reasoning-phase patience, "stuck generating flag"
   // fallback, blank-read fallback, open-command-block patience and
   // tab-hidden parking. Returns one of:
@@ -718,8 +821,8 @@
   //   {kind:"text", text, item}            a normal answer (no command)
   //   {kind:"truncated"|"empty"|"timeout"|"stopped"|"context_limit"|"too_long"|"no_editor"}
   function classifyReply(r, item) {
-    if (ZSParse.hasToolSignature(r)) {
-      const parsed = ZSParse.parseBlocks(r);
+    if (DAParse.hasToolSignature(r)) {
+      const parsed = DAParse.parseBlocks(r);
       if (parsed.open) {
         // Block never closed. A site "Continue" button => it was truncated.
         if (P.findContinueBtn()) return { kind: "truncated", text: r, item };
@@ -729,7 +832,7 @@
       if (parsed.errors.length) return { kind: "parse_error", reason: parsed.errors[0], item };
     }
     // DeepSeek's own tool-call markup instead of our block.
-    if (ZSParse.DSML_RE.test(r)) { diag("cmd.dsml", { len: r.length }); return { kind: "parse_error", reason: "dsml", item }; }
+    if (DAParse.DSML_RE.test(r)) { diag("cmd.dsml", { len: r.length }); return { kind: "parse_error", reason: "dsml", item }; }
     // The site's native "Continue" button => reply cut off by a length limit.
     if (P.findContinueBtn()) return { kind: "truncated", text: r, item };
     if (r === "") { diag("empty.why", { branch: "finalBlank" }); return { kind: "empty" }; }
@@ -832,7 +935,7 @@
       }
 
       // Keep waiting while a command block is still being streamed...
-      const blockActive = ZSParse.hasOpenToolBlock(d.reply) && Date.now() - lastChangeAt < 6000;
+      const blockActive = DAParse.hasOpenToolBlock(d.reply) && Date.now() - lastChangeAt < 6000;
       // ...but once generation clearly stopped, an "open block" is DOM churn.
       const genStopped = !gen && genFalseSince && Date.now() - genFalseSince > GEN_STOP_GRACE_MS;
       const effectiveBlock = blockActive && !genStopped;
@@ -840,7 +943,7 @@
       // Generating flag stuck ON but text frozen for STABLE_MS => treat as done
       // (never while a command block is still open and the site is generating).
       const stuckDone = started && d.reply && Date.now() - lastChangeAt > STABLE_MS &&
-        !(gen && ZSParse.hasOpenToolBlock(d.reply));
+        !(gen && DAParse.hasOpenToolBlock(d.reply));
       if ((gen || effectiveBlock) && !stuckDone) {
         doneSince = 0;
         await sleep(160);
@@ -899,16 +1002,32 @@
   // Returns the text to send to DeepSeek.
   async function runCall(call) {
     const timeout = CFG.COMMAND_TIMEOUT_S;
+    // /download uses the native URLSession helper when the app is available.
+    if (call.cmd === "download" && nativeHandler()) {
+      const parts = String(call.arg || "").trim().split(/\s+/);
+      const url = parts[0] || "";
+      const destination = parts.length > 1 ? parts.slice(1).join(" ") : undefined;
+      try {
+        const res = await nativeCall({ action: "downloadFile", url, destination });
+        if (!res) throw new Error("native download failed");
+        if (res.ok) {
+          return { text: DA.formatResult(call, `[EXIT_CODE]\n0\n[STDOUT]\nDownloaded ${url} -> ${res.path} (${res.bytes} bytes)\n[STDERR]\n`), exit: 0 };
+        }
+        return { text: DA.formatResult(call, `[EXIT_CODE]\n1\n[STDOUT]\n\n[STDERR]\n${res.error}\n`), exit: 1 };
+      } catch (e) {
+        return { text: DA.FEEDBACK.bridgeOffline(String((e && e.message) || e)), exit: -1 };
+      }
+    }
     let out;
     try {
       out = await bridgeCall("/run", { cmd: call.cmd, arg: call.arg, timeout });
     } catch (e) {
       diag("bridge.error", { msg: String((e && e.message) || e) });
-      return { text: ZS.FEEDBACK.bridgeOffline(String((e && e.message) || e)), exit: -1 };
+      return { text: DA.FEEDBACK.bridgeOffline(String((e && e.message) || e)), exit: -1 };
     }
     const m = /^\[EXIT_CODE\]\s*\n(-?\d+)/.exec(out);
     const exit = m ? parseInt(m[1], 10) : -1;
-    return { text: ZS.formatResult(call, out), exit };
+    return { text: DA.formatResult(call, out), exit };
   }
 
   function pushLedger(call, exit) {
@@ -1002,7 +1121,7 @@
     }
     if (dt.found && !dt.on) ui.toast("Could not switch DeepThink on automatically - please enable it by hand.");
     if (!(await humanPause("Sending context"))) return null;
-    const base = await submitAndGetBase(ZS.buildSystemPrompt({ carry, custom: SET.customInstructions }));
+    const base = await submitAndGetBase(DA.buildSystemPrompt({ carry, custom: SET.customInstructions }));
     return A.lastSendOk ? base : null;
   }
 
@@ -1050,7 +1169,7 @@
     if (A.running) { A.turns = CFG.COMPACT_AFTER_TURNS; ui.toast("Will compact after the current step."); ui.refresh(); return; }
     A.compactPending = true;
     A.stop = false;
-    const base = await submitAndGetBase(ZS.FEEDBACK.compactRequest);
+    const base = await submitAndGetBase(DA.FEEDBACK.compactRequest);
     if (A.lastSendOk) agentLoop(base); else A.compactPending = false;
   }
 
@@ -1097,7 +1216,7 @@
             truncCount++;
             if (P.clickContinueBtn() && await waitFor(() => P.isGenerating(), 2500)) { diag("truncated.continued"); continue; }
             ui.toast("Reply was cut off - asking DeepSeek to continue…");
-            base = await autoSubmit(ZS.FEEDBACK.truncated, "Resuming");
+            base = await autoSubmit(DA.FEEDBACK.truncated, "Resuming");
             if (base === null) break;
             continue;
           }
@@ -1113,7 +1232,7 @@
           if (c && c.cmd === "compact" && c.arg.trim()) summary = c.arg.trim();
           else if (compactTries < 2) {
             compactTries++;
-            base = await autoSubmit(c && c.cmd === "compact" ? ZS.FEEDBACK.compactEmpty : ZS.FEEDBACK.compactRetry, "Retrying summary");
+            base = await autoSubmit(c && c.cmd === "compact" ? DA.FEEDBACK.compactEmpty : DA.FEEDBACK.compactRetry, "Retrying summary");
             if (base === null) break;
             continue;
           } else {
@@ -1134,7 +1253,7 @@
             break;
           }
           ui.toast("Command could not be read - asking DeepSeek to rewrite it.");
-          base = await autoSubmit(ZS.FEEDBACK.parseError(res.reason), "Retrying");
+          base = await autoSubmit(DA.FEEDBACK.parseError(res.reason), "Retrying");
           if (base === null) break;
           continue;
         }
@@ -1146,19 +1265,19 @@
         if (res.kind === "tool") {
           parseErrors = 0;
           if (res.calls.length > 1) {
-            base = await autoSubmit(ZS.FEEDBACK.multiTool(res.calls.length), "Retrying");
+            base = await autoSubmit(DA.FEEDBACK.multiTool(res.calls.length), "Retrying");
             if (base === null) break;
             continue;
           }
           const call = res.calls[0];
-          if (!ZS.COMMANDS.includes(call.cmd)) {
-            base = await autoSubmit(ZS.FEEDBACK.unknownCommand(call.cmd), "Retrying");
+          if (!DA.COMMANDS.includes(call.cmd)) {
+            base = await autoSubmit(DA.FEEDBACK.unknownCommand(call.cmd), "Retrying");
             if (base === null) break;
             continue;
           }
           // /compact written by the model on its own initiative.
           if (call.cmd === "compact") {
-            if (!call.arg.trim()) { base = await autoSubmit(ZS.FEEDBACK.compactEmpty, "Retrying"); if (base === null) break; continue; }
+            if (!call.arg.trim()) { base = await autoSubmit(DA.FEEDBACK.compactEmpty, "Retrying"); if (base === null) break; continue; }
             const nb = await compactAndContinue(call.arg.trim(), "model");
             if (nb === null) break;
             base = nb; continue;
@@ -1172,7 +1291,7 @@
           dupSkips = 0;
           rememberExecuted(res.item);
 
-          setStatus("Running " + ZSParse.describe(call));
+          setStatus("Running " + DAParse.describe(call));
           diag("tool.start", { cmd: call.cmd });
           const out = call.cmd === "file" ? await runFileCall(call) : await runCall(call);
           if (A.stop) break;
@@ -1183,7 +1302,7 @@
           // Time to compact? Piggy-back the request on this result (saves a turn).
           if (A.turns >= CFG.COMPACT_AFTER_TURNS) {
             A.compactPending = true; compactTries = 0;
-            toSend += "\n\n" + ZS.FEEDBACK.compactRequest;
+            toSend += "\n\n" + DA.FEEDBACK.compactRequest;
             diag("compact.requested", { turns: A.turns });
           }
           base = await autoSubmit(toSend, "Sending result");
@@ -1248,7 +1367,7 @@
         return;
       }
       setStatus("Sending instructions…");
-      const base = await submitAndGetBase(ZS.buildSystemPrompt({ carry: carry || "", custom: SET.customInstructions }));
+      const base = await submitAndGetBase(DA.buildSystemPrompt({ carry: carry || "", custom: SET.customInstructions }));
       if (!A.lastSendOk) return;
       lsDel(LS_PENDING);
       A.started = true;
@@ -1335,7 +1454,7 @@
     setInterval(syncSession, 1500);
     setTimeout(resumeAfterReload, 1500);
     // Handy for debugging from a desktop console.
-    window.__zsAgent = { A, startSession, stopLoop, manualCompact, bridgeCall, diag: () => _diag };
+    window.__daAgent = { A, startSession, stopLoop, manualCompact, bridgeCall, diag: () => _diag };
     diag("agent.loaded", { compactAfter: CFG.COMPACT_AFTER_TURNS });
   }
   boot();

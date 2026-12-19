@@ -6,7 +6,7 @@
 // -----------------------------------------------------------------------------
 //  Why Swift is needed at all: a web page loaded from https:// is NOT allowed
 //  to talk to http://127.0.0.1 (the bridge) directly. So the page asks this app
-//  (message "zsBridge") and the app talks to bridge.py for it.
+//  (message "daBridge") and the app talks to da_bridge.py for it.
 //
 //  The app never shows a silent white screen:
 //   - While the page loads, it shows a dark "Loading" card.
@@ -40,12 +40,12 @@ import CoreLocation
 /// The page the app opens.
 let START_URL = URL(string: "https://chat.deepseek.com/")!
 
-/// Where bridge.py listens in the iSH app. KEEP IN SYNC with BRIDGE_URL in config.js.
+/// Where da_bridge.py listens in the iSH app. KEEP IN SYNC with BRIDGE_URL in config.js.
 /// 127.0.0.1 = this iPhone (bridge running inside the iSH app).
 let BRIDGE_URL = "http://127.0.0.1:8765"
 
-/// Where the in-app Python bridge listens (bridge.py started by this app with
-/// Python 3 built into the app; it runs /py code). KEEP IN SYNC with bridge.py.
+/// Where the in-app Python bridge listens (da_bridge.py started by this app with
+/// Python 3 built into the app; it runs /py code). KEEP IN SYNC with da_bridge.py.
 let INAPP_BRIDGE_URL = "http://127.0.0.1:8766"
 
 /// The only bridge addresses the web page may use (safety: a web page cannot
@@ -58,6 +58,9 @@ let SCRIPT_FILES = ["config", "parser", "deepseek", "main"]
 /// Private JavaScript world for the agent scripts. The page's own JavaScript
 /// cannot see them, and they cannot see the page's variables.
 let AGENT_WORLD_NAME = "deepseek-agent"
+
+/// The active web view (used to send updater progress to the page).
+weak var daActiveWebView: WKWebView?
 
 /// A normal iPhone Safari user agent. Some site checks (and DeepSeek's AWS
 /// WAF check) look at this string.
@@ -105,7 +108,7 @@ private let stderrLogPath: String = {
 private let crashPathC: UnsafeMutablePointer<CChar>? = strdup(crashLogPath)
 
 /// Writes a fixed text without building a new String (safe during a crash).
-private func zsWriteStatic(_ fd: Int32, _ text: StaticString) {
+private func daWriteStatic(_ fd: Int32, _ text: StaticString) {
     text.withUTF8Buffer { buffer in
         if let base = buffer.baseAddress {
             _ = write(fd, base, buffer.count)
@@ -114,18 +117,18 @@ private func zsWriteStatic(_ fd: Int32, _ text: StaticString) {
 }
 
 /// Signal handler. It runs during the crash, so it uses only simple C calls.
-private func zsCrashSignalHandler(_ sig: Int32, _ info: UnsafeMutablePointer<siginfo_t>?, _ context: UnsafeMutableRawPointer?) {
+private func daCrashSignalHandler(_ sig: Int32, _ info: UnsafeMutablePointer<siginfo_t>?, _ context: UnsafeMutableRawPointer?) {
     if let path = crashPathC {
         let fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
         if fd >= 0 {
             switch sig {
-            case SIGABRT: zsWriteStatic(fd, "Crash: SIGABRT (abort or fatal error, signal 6)\n")
-            case SIGSEGV: zsWriteStatic(fd, "Crash: SIGSEGV (bad memory access, signal 11)\n")
-            case SIGBUS:  zsWriteStatic(fd, "Crash: SIGBUS (bus error, signal 10)\n")
-            case SIGILL:  zsWriteStatic(fd, "Crash: SIGILL (illegal instruction, signal 4)\n")
-            case SIGFPE:  zsWriteStatic(fd, "Crash: SIGFPE (math error, signal 8)\n")
-            case SIGTRAP: zsWriteStatic(fd, "Crash: SIGTRAP (trap or Swift runtime error, signal 5)\n")
-            default:      zsWriteStatic(fd, "Crash: unknown signal\n")
+            case SIGABRT: daWriteStatic(fd, "Crash: SIGABRT (abort or fatal error, signal 6)\n")
+            case SIGSEGV: daWriteStatic(fd, "Crash: SIGSEGV (bad memory access, signal 11)\n")
+            case SIGBUS:  daWriteStatic(fd, "Crash: SIGBUS (bus error, signal 10)\n")
+            case SIGILL:  daWriteStatic(fd, "Crash: SIGILL (illegal instruction, signal 4)\n")
+            case SIGFPE:  daWriteStatic(fd, "Crash: SIGFPE (math error, signal 8)\n")
+            case SIGTRAP: daWriteStatic(fd, "Crash: SIGTRAP (trap or Swift runtime error, signal 5)\n")
+            default:      daWriteStatic(fd, "Crash: unknown signal\n")
             }
             close(fd)
         }
@@ -136,7 +139,7 @@ private func zsCrashSignalHandler(_ sig: Int32, _ info: UnsafeMutablePointer<sig
 }
 
 /// Uncaught Objective-C exception handler (for example, from UIKit or WebKit).
-private func zsCrashExceptionHandler(_ exception: NSException) {
+private func daCrashExceptionHandler(_ exception: NSException) {
     var text = "Crash: \(exception.name.rawValue)\n"
     if let reason = exception.reason, !reason.isEmpty { text += "Reason: \(reason)\n" }
     let frames = exception.callStackSymbols.prefix(10).joined(separator: "\n")
@@ -162,10 +165,10 @@ enum CrashReporter {
         // Make the C path string before a crash can happen.
         _ = crashPathC
 
-        NSSetUncaughtExceptionHandler(zsCrashExceptionHandler)
+        NSSetUncaughtExceptionHandler(daCrashExceptionHandler)
         for sig in [SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP] {
             var action = sigaction()
-            action.__sigaction_u.__sa_sigaction = zsCrashSignalHandler
+            action.__sigaction_u.__sa_sigaction = daCrashSignalHandler
             action.sa_flags = SA_SIGINFO
             sigemptyset(&action.sa_mask)
             sigaction(sig, &action, nil)
@@ -217,7 +220,7 @@ enum CrashReporter {
 //  app is hidden.
 final class BackgroundKeeper: NSObject, CLLocationManagerDelegate {
     static let shared = BackgroundKeeper()
-    static let modeKey = "zsBackgroundMode"
+    static let modeKey = "daBackgroundMode"
 
     private var player: AVAudioPlayer?
     private let locationManager = CLLocationManager()
@@ -457,6 +460,315 @@ final class BackgroundKeeper: NSObject, CLLocationManagerDelegate {
 }
 
 // ----------------------------------------------------------------------------
+//  AntiDimKeeper: keeps the screen awake while the app is active.
+// ----------------------------------------------------------------------------
+final class AntiDimKeeper: NSObject {
+    static let shared = AntiDimKeeper()
+    static let key = "daKeepScreenAwake"
+    private var enabled = true
+    private var started = false
+
+    var isEnabled: Bool { enabled }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        if UserDefaults.standard.object(forKey: AntiDimKeeper.key) != nil {
+            enabled = UserDefaults.standard.bool(forKey: AntiDimKeeper.key)
+        }
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(update), name: UIApplication.didBecomeActiveNotification, object: nil)
+        nc.addObserver(self, selector: #selector(update), name: UIApplication.willResignActiveNotification, object: nil)
+        nc.addObserver(self, selector: #selector(update), name: UIApplication.willTerminateNotification, object: nil)
+        update()
+    }
+
+    func setEnabled(_ value: Bool) {
+        enabled = value
+        UserDefaults.standard.set(value, forKey: AntiDimKeeper.key)
+        update()
+    }
+
+    @objc private func update() {
+        let active = UIApplication.shared.applicationState != .background
+        UIApplication.shared.isIdleTimerDisabled = enabled && active
+    }
+}
+
+// ----------------------------------------------------------------------------
+//  Updater: checks the latest GitHub Release, downloads updates with URLSession,
+//  hot-updates bridge/JS files in Application Support, and opens a sideloader.
+//  It never writes inside the user's workspace folder.
+// ----------------------------------------------------------------------------
+final class Updater: NSObject, URLSessionDownloadDelegate {
+    static let shared = Updater()
+    static let repo = "tbhidkwhy379/deepseek-ios-agent"
+    static let apiLatest = "https://api.github.com/repos/\(Updater.repo)/releases/latest"
+    static let rawBase = "https://raw.githubusercontent.com/\(Updater.repo)/main/"
+
+    private(set) var progress: Double = 0
+    private var downloadDestination: URL?
+    private var downloadCompletion: (([String: Any]) -> Void)?
+    private var downloadFinished = false
+    private var urlSession: URLSession?
+
+    /// Application Support/Updates: atomic overrides for bridge and JS files.
+    static var overrideDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        let dir = base.appendingPathComponent("Updates", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static func overrideFile(_ name: String) -> URL? {
+        let url = overrideDirectory.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    static func versionIsNewer(_ latest: String, than current: String) -> Bool {
+        let a = latest.split(separator: ".").map { Int($0) ?? 0 }
+        let b = current.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(a.count, b.count) {
+            let x = i < a.count ? a[i] : 0
+            let y = i < b.count ? b[i] : 0
+            if x != y { return x > y }
+        }
+        return false
+    }
+
+    private static func presentJS(_ js: String) {
+        DispatchQueue.main.async {
+            daActiveWebView?.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    func check(completion: @escaping ([String: Any]) -> Void) {
+        guard let url = URL(string: Updater.apiLatest) else {
+            completion(["ok": false, "error": "bad update URL"])
+            return
+        }
+        var request = URLRequest(url: url)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("DeepSeekAgent", forHTTPHeaderField: "User-Agent")
+        request.timeoutInterval = 15
+        URLSession.shared.dataTask(with: request) { data, _, error in
+            let current = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.0.0"
+            if let error = error {
+                completion(["ok": false, "error": error.localizedDescription, "current": current])
+                return
+            }
+            guard let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let tag = json["tag_name"] as? String else {
+                completion(["ok": false, "error": "could not read the latest release", "current": current])
+                return
+            }
+            let latest = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+            let assets = json["assets"] as? [[String: Any]] ?? []
+            let ipa = assets.first { (($0["name"] as? String) ?? "").lowercased().hasSuffix(".ipa") }
+            let ipaURL = ipa?["browser_download_url"] as? String ?? ""
+            let result: [String: Any] = [
+                "ok": true,
+                "current": current,
+                "latest": latest,
+                "hasUpdate": Updater.versionIsNewer(latest, than: current),
+                "notes": json["body"] as? String ?? "",
+                "ipaURL": ipaURL,
+                "pageURL": json["html_url"] as? String ?? "",
+                "published": json["published_at"] as? String ?? "",
+            ]
+            completion(result)
+        }.resume()
+    }
+
+    /// Called once when a real page is ready. Shows the update panel if one exists.
+    private var announced = false
+    func checkAndNotify() {
+        guard !announced else { return }
+        announced = true
+        check { result in
+            guard (result["ok"] as? Bool) == true, (result["hasUpdate"] as? Bool) == true else { return }
+            if let data = try? JSONSerialization.data(withJSONObject: result),
+               let text = String(data: data, encoding: .utf8) {
+                Updater.presentJS("window.__daUpdateAvailable && window.__daUpdateAvailable(\(text));")
+            }
+        }
+    }
+
+    /// Downloads the latest .ipa and hot-updates bridge/JS files in Application Support.
+    func downloadLatest(completion: @escaping ([String: Any]) -> Void) {
+        check { [weak self] info in
+            guard let self = self, (info["ok"] as? Bool) == true else {
+                completion(info)
+                return
+            }
+            guard let urlString = info["ipaURL"] as? String, let url = URL(string: urlString), !urlString.isEmpty else {
+                completion(["ok": false, "error": "The latest release has no .ipa asset."])
+                return
+            }
+            let version = info["latest"] as? String ?? "latest"
+            let dest = Updater.overrideDirectory.appendingPathComponent("DeepSeekAgent-\(version).ipa")
+            self.downloadDestination = dest
+            self.downloadFinished = false
+            self.progress = 0
+            self.downloadCompletion = { result in
+                self.downloadCompletion = nil
+                self.hotUpdateAssets { hotCount in
+                    var out = result
+                    out["version"] = version
+                    out["notes"] = info["notes"] ?? ""
+                    out["ipaURL"] = urlString
+                    out["hotUpdated"] = hotCount
+                    completion(out)
+                }
+            }
+            let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+            self.urlSession = session
+            session.downloadTask(with: url).resume()
+        }
+    }
+
+    private func hotUpdateAssets(completion: @escaping (Int) -> Void) {
+        let names = ["da_bridge.py", "config.js", "parser.js", "deepseek.js", "main.js"]
+        let group = DispatchGroup()
+        var updated = 0
+        let lock = NSLock()
+        for name in names {
+            guard let url = URL(string: Updater.rawBase + name) else { continue }
+            group.enter()
+            URLSession.shared.dataTask(with: url) { data, response, error in
+                defer { group.leave() }
+                guard error == nil, let data = data, data.count > 30,
+                      let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return }
+                let dest = Updater.overrideDirectory.appendingPathComponent(name)
+                do {
+                    try data.write(to: dest, options: .atomic)
+                    lock.lock(); updated += 1; lock.unlock()
+                } catch {}
+            }.resume()
+        }
+        group.notify(queue: .main) { completion(updated) }
+    }
+
+    /// Downloads one file for the /download command into Documents/workspace.
+    func downloadFile(urlString: String, destination: String?, completion: @escaping ([String: Any]) -> Void) {
+        guard let url = URL(string: urlString), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            completion(["ok": false, "error": "only http:// or https:// URLs are allowed"])
+            return
+        }
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        let workspace = docs.appendingPathComponent("workspace", isDirectory: true)
+        try? FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let rawName = destination?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = (rawName?.isEmpty == false ? rawName! : (url.lastPathComponent.isEmpty ? "download.bin" : url.lastPathComponent))
+        let target = workspace.appendingPathComponent(name)
+        let rootReal = workspace.standardizedFileURL.path
+        guard target.standardizedFileURL.path.hasPrefix(rootReal + "/") else {
+            completion(["ok": false, "error": "download path is outside the workspace"])
+            return
+        }
+        try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        URLSession.shared.downloadTask(with: url) { temp, _, error in
+            if let error = error {
+                completion(["ok": false, "error": error.localizedDescription])
+                return
+            }
+            guard let temp = temp else {
+                completion(["ok": false, "error": "download failed"])
+                return
+            }
+            do {
+                let data = try Data(contentsOf: temp)
+                try data.write(to: target, options: .atomic)
+                completion(["ok": true, "path": name, "bytes": data.count])
+            } catch {
+                completion(["ok": false, "error": error.localizedDescription])
+            }
+        }.resume()
+    }
+
+    func openInstaller(filePath: String, ipaURL: String, completion: @escaping ([String: Any]) -> Void) {
+        let encoded = ipaURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ipaURL
+        let schemes = ["altstore://install?url=\(encoded)", "sidestore://install?url=\(encoded)"]
+        DispatchQueue.main.async {
+            for text in schemes {
+                if let url = URL(string: text), UIApplication.shared.canOpenURL(url) {
+                    UIApplication.shared.open(url, options: [:]) { ok in
+                        completion(["ok": ok, "message": ok ? "Handed off to your sideloader." : "The sideloader did not open."])
+                    }
+                    return
+                }
+            }
+            // Fallback: share the downloaded .ipa with any installed app, including TrollStore.
+            let file = URL(fileURLWithPath: filePath)
+            if FileManager.default.fileExists(atPath: file.path) {
+                let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+                if let top = Updater.topViewController() {
+                    top.present(sheet, animated: true)
+                    completion(["ok": true, "message": "No sideloader link was available, so the .ipa share sheet is open."])
+                    return
+                }
+            }
+            if let url = URL(string: ipaURL) {
+                UIApplication.shared.open(url, options: [:]) { ok in
+                    completion(["ok": ok, "message": ok ? "Opened the .ipa download page." : "Could not open the .ipa."])
+                }
+            } else {
+                completion(["ok": false, "error": "No .ipa file is available yet."])
+            }
+        }
+    }
+
+    private static func topViewController() -> UIViewController? {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        var top = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController
+        while let presented = top?.presentedViewController { top = presented }
+        return top
+    }
+
+    // MARK: URLSessionDownloadDelegate
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        guard totalBytesExpectedToWrite > 0 else { return }
+        progress = min(1.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
+        let pct = Int(progress * 100)
+        Updater.presentJS("window.__daUpdateProgress && window.__daUpdateProgress(\(pct));")
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        guard !downloadFinished, let dest = downloadDestination else { return }
+        downloadFinished = true
+        var result: [String: Any] = ["ok": true, "filePath": dest.path]
+        do {
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: location, to: dest)
+            result["bytes"] = (try? FileManager.default.attributesOfItem(atPath: dest.path)[.size] as? NSNumber)?.intValue ?? 0
+        } catch {
+            result = ["ok": false, "error": error.localizedDescription]
+        }
+        progress = 1.0
+        Updater.presentJS("window.__daUpdateProgress && window.__daUpdateProgress(100);")
+        let completion = downloadCompletion
+        DispatchQueue.main.async { completion?(result) }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error = error, !downloadFinished {
+            downloadFinished = true
+            let completion = downloadCompletion
+            DispatchQueue.main.async { completion?(["ok": false, "error": error.localizedDescription]) }
+        }
+        if downloadFinished { urlSession = nil }
+    }
+}
+
+// ----------------------------------------------------------------------------
 //  Receives background-mode requests from the agent settings panel.
 // ----------------------------------------------------------------------------
 final class NativeHandler: NSObject, WKScriptMessageHandlerWithReply {
@@ -490,6 +802,34 @@ final class NativeHandler: NSObject, WKScriptMessageHandlerWithReply {
                 }
             case "runtimeStatus":
                 replyHandler(LinuxRuntimeManager.shared.status(), nil)
+            case "getAntiDim":
+                replyHandler(["enabled": AntiDimKeeper.shared.isEnabled], nil)
+            case "setAntiDim":
+                let on = (dict["enabled"] as? Bool) ?? true
+                AntiDimKeeper.shared.setEnabled(on)
+                replyHandler(["enabled": on, "message": on ? "Screen will stay awake while the app is open." : "Screen may dim normally."], nil)
+            case "checkUpdates":
+                Updater.shared.check { reply in
+                    DispatchQueue.main.async { replyHandler(reply, nil) }
+                }
+            case "downloadUpdate":
+                Updater.shared.downloadLatest { reply in
+                    DispatchQueue.main.async { replyHandler(reply, nil) }
+                }
+            case "updateProgress":
+                replyHandler(["progress": Int(Updater.shared.progress * 100)], nil)
+            case "openInstaller":
+                let path = dict["filePath"] as? String ?? ""
+                let ipa = dict["ipaURL"] as? String ?? ""
+                Updater.shared.openInstaller(filePath: path, ipaURL: ipa) { reply in
+                    DispatchQueue.main.async { replyHandler(reply, nil) }
+                }
+            case "downloadFile":
+                let url = dict["url"] as? String ?? ""
+                let dest = dict["destination"] as? String
+                Updater.shared.downloadFile(urlString: url, destination: dest) { reply in
+                    DispatchQueue.main.async { replyHandler(reply, nil) }
+                }
             default:
                 replyHandler(nil, "unknown native request")
             }
@@ -504,6 +844,7 @@ final class NativeHandler: NSObject, WKScriptMessageHandlerWithReply {
 struct DeepSeekAgentApp: App {
     init() {
         CrashReporter.install()
+        AntiDimKeeper.shared.start()
         // Boot the embedded Alpine Linux (iSH) runtime in the background.
         LinuxRuntimeManager.shared.start()
     }
@@ -519,9 +860,9 @@ struct DeepSeekAgentApp: App {
 //  The in-app Python bridge
 // ----------------------------------------------------------------------------
 //  iOS does not let an app start other programs, so the app carries its own
-//  Python 3 (BeeWare Python-Apple-support) and starts bridge.py inside itself.
+//  Python 3 (BeeWare Python-Apple-support) and starts da_bridge.py inside itself.
 //  That in-app bridge answers on 127.0.0.1:8766 and runs /py code directly in
-//  this Python. The full shell (/linux, /node, /github) still needs bridge.py
+//  this Python. The full shell (/linux, /node, /github) still needs da_bridge.py
 //  in the iSH app (127.0.0.1:8765).
 //
 //  The iSH bridge is always tried first. Python starts only when it is needed
@@ -578,15 +919,16 @@ final class InAppBridge {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.path ?? NSTemporaryDirectory()
         let workspace = (docs as NSString).appendingPathComponent("workspace")
         try? FileManager.default.createDirectory(atPath: workspace, withIntermediateDirectories: true)
-        let bridgePath = (resources as NSString).appendingPathComponent("bridge.py")
+        let overridePath = Updater.overrideFile("da_bridge.py")?.path
+        let bridgePath = overridePath ?? (resources as NSString).appendingPathComponent("da_bridge.py")
         guard FileManager.default.fileExists(atPath: bridgePath) else {
-            finish(false, "bridge.py is missing in the app")
+            finish(false, "da_bridge.py is missing in the app")
             return
         }
         // Python runs on its own thread and serves HTTP until it stops.
         Thread.detachNewThread { [weak self] in
-            let rc = zs_python_start(resources, workspace, 8766)
-            let raw = String(cString: zs_python_last_error())
+            let rc = da_python_start(resources, workspace, 8766)
+            let raw = String(cString: da_python_last_error())
             let message = raw.isEmpty ? "Python stopped with code \(rc)" : raw
             NSLog("DeepSeek Agent: in-app Python bridge stopped: %@", message)
             self?.finish(false, message)
@@ -611,7 +953,7 @@ final class InAppBridge {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 1.0
-        request.setValue("1", forHTTPHeaderField: "X-ZS-Agent")
+        request.setValue("1", forHTTPHeaderField: "X-DA-Agent")
         URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
             if error == nil, let data = data, let text = String(data: data, encoding: .utf8), text.contains("\"ok\"") {
                 self?.finish(true, nil)
@@ -625,7 +967,7 @@ final class InAppBridge {
 }
 
 // ----------------------------------------------------------------------------
-//  Receives {path, body} from the web page, calls bridge.py, returns its text.
+//  Receives {path, body} from the web page, calls da_bridge.py, returns its text.
 //  (Called on the main thread; every reply goes back on the main thread.)
 // ----------------------------------------------------------------------------
 final class BridgeHandler: NSObject, WKScriptMessageHandlerWithReply {
@@ -681,11 +1023,11 @@ final class BridgeHandler: NSObject, WKScriptMessageHandlerWithReply {
             completion(nil, "bad bridge request")
             return
         }
-        // Wait a bit longer than the command's own timeout (bridge.py enforces that one).
+        // Wait a bit longer than the command's own timeout (da_bridge.py enforces that one).
         let commandTimeout = (body["timeout"] as? NSNumber)?.doubleValue ?? 120
         var request = URLRequest(url: url)
         request.timeoutInterval = commandTimeout + 30
-        request.setValue("1", forHTTPHeaderField: "X-ZS-Agent")   // required by bridge.py
+        request.setValue("1", forHTTPHeaderField: "X-DA-Agent")   // required by da_bridge.py
         if path == "/health" {
             request.httpMethod = "GET"
         } else {
@@ -737,12 +1079,14 @@ final class AgentController: NSObject, ObservableObject, WKNavigationDelegate, W
     private var blankChecks = 0           // extra looks before a blank reload
     private let maxAutoReloads = 2
 
-    /// All four agent scripts joined into one function wrapper. Built once.
-    private static let agentSource: String = {
+    /// All four agent scripts joined into one function wrapper. Updated
+    /// hot-fix copies in Application Support/Updates win over the bundle.
+    private static func loadAgentSource() -> String {
         var source = "(function(){\n"
         for name in SCRIPT_FILES {
-            if let fileURL = Bundle.main.url(forResource: name, withExtension: "js"),
-               let text = try? String(contentsOf: fileURL, encoding: .utf8) {
+            let file = Updater.overrideFile("\(name).js")
+                ?? Bundle.main.url(forResource: name, withExtension: "js")
+            if let fileURL = file, let text = try? String(contentsOf: fileURL, encoding: .utf8) {
                 source += "\n;\n" + text
             } else {
                 source += "\nconsole.error('DeepSeek Agent: missing \(name).js in the app bundle');\n"
@@ -750,7 +1094,8 @@ final class AgentController: NSObject, ObservableObject, WKNavigationDelegate, W
         }
         source += "\n})();\n"
         return source
-    }()
+    }
+    private static let agentSource: String = loadAgentSource()
 
     func attach(_ view: WKWebView) {
         webView = view
@@ -862,6 +1207,7 @@ final class AgentController: NSObject, ObservableObject, WKNavigationDelegate, W
         }
         if phase != .ready { phase = .ready }
         injectAgent(into: webView)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { Updater.shared.checkAndNotify() }
         // Known iOS 26 problem: a freshly loaded WKWebView can stay blank until
         // it is loaded again. Look at the picture a moment later.
         scheduleBlankCheck(for: webView)
@@ -1012,7 +1358,7 @@ struct AgentScreen: View {
     private let card = Color(red: 0.11, green: 0.14, blue: 0.20)
 
     var body: some View {
-        ZStack {
+        DAtack {
             bg.ignoresSafeArea()
             AgentWebView(controller: controller)
             switch controller.phase {
@@ -1205,8 +1551,8 @@ struct AgentWebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore.default()   // keeps you logged in
         config.allowsInlineMediaPlayback = true
-        config.userContentController.addScriptMessageHandler(BridgeHandler(), contentWorld: world, name: "zsBridge")
-        config.userContentController.addScriptMessageHandler(NativeHandler(), contentWorld: world, name: "zsNative")
+        config.userContentController.addScriptMessageHandler(BridgeHandler(), contentWorld: world, name: "daBridge")
+        config.userContentController.addScriptMessageHandler(NativeHandler(), contentWorld: world, name: "daNative")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.customUserAgent = safariUserAgent()
@@ -1216,6 +1562,7 @@ struct AgentWebView: UIViewRepresentable {
         webView.navigationDelegate = controller
         webView.uiDelegate = controller
         if #available(iOS 16.4, *) { webView.isInspectable = true }   // Safari Web Inspector from a Mac
+        daActiveWebView = webView
         controller.attach(webView)
         controller.beginLoading()
         webView.load(URLRequest(url: START_URL))
