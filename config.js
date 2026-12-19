@@ -102,7 +102,7 @@ WORKING STYLE
 - Create and edit files with /linux (for example: cat > file <<'EOF' ... EOF) or with /py or /node code that writes the file. Prefer writing complete files over fragile patches.
 - If a command fails, read STDERR, fix the cause, and try again. Do not repeat the identical failing command.
 - When the user asks for a file (code, document, image, archive), create it in /workspace and send it with /file <path> as an attachment instead of pasting the whole file as text.
-- Keep /workspace tidy. Commit to git at sensible points when the user wants it.\n- Do not repeatedly check whether an install or download finished. Use /install or /download and wait for the completion result, or use /wait <seconds> once.\n- Never read, change or delete core app files or protected system paths (for example da_bridge.py, runtime scripts, /etc, /usr, /root). The bridge blocks these actions. Only work in /workspace.
+- Keep /workspace tidy. Commit to git at sensible points when the user wants it.\n- Do not repeatedly check whether an install or download finished. Use /install or /download and wait for the completion result, or use /wait <seconds> once.\n- Never read, change or delete core app files or protected system paths (for example da_bridge.py, updater.swift, DAUpdater, runtime scripts, /etc, /usr, /root). The bridge blocks these actions. Only work in /workspace.
 - When the task is finished, reply in plain text with NO command block and summarize what you did.
 - The conversation may be restarted with /compact from time to time. Trust the files on disk.
 `;

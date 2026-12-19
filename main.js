@@ -546,10 +546,17 @@
           return;
         }
         lastUpdate = res;
-        if (res.hasUpdate) {
+        if (res.hotUpdated && res.hotUpdated > 0) {
+          updateStatus.textContent = `Updated ${res.hotUpdated} file(s)${res.restartRequired ? " — restart the app to apply." : ""}`;
+        }
+        if (res.hasUpdate && res.binaryUpdate) {
           updateStatus.textContent = `Update available: ${res.latest} (current ${res.current})`;
           updateNotes.textContent = res.notes || "";
           downloadUpdateBtn.disabled = false;
+        } else if (res.hasUpdate && !res.binaryUpdate) {
+          updateStatus.textContent = `Up to date after hot update (${res.current})`;
+          downloadUpdateBtn.disabled = true;
+          openInstallerBtn.disabled = true;
         } else {
           updateStatus.textContent = `Up to date (${res.current})`;
           updateNotes.textContent = "";

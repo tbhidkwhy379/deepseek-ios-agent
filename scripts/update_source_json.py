@@ -16,7 +16,7 @@ app = data["apps"][0]
 version_entry = {
     "version": version,
     "date": date.today().isoformat(),
-    "localizedDescription": "Added /wait, /download, /install, protected workspace cleanup, anti-dim, in-app updater, signed IPA workflow, and cleanup workflow.",
+    "localizedDescription": "Version " + version + ". In-app updater and wait download install commands. Renamed legacy agent references to DeepSeek Agent. Hardened workspace reset and path protection. Core and bridge files now survive workspace reset.",
     "downloadURL": f"https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v{version}/DeepSeekAgent-{version}.ipa",
     "size": 0,
 }
