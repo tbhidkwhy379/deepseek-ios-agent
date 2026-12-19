@@ -156,7 +156,7 @@ final class LinuxRuntimeManager: ObservableObject {
             return
         }
 
-        let bridgeURL = Updater.overrideFile("da_bridge.py")
+        let bridgeURL = DAUpdater.overrideFile("da_bridge.py")
             ?? Bundle.main.url(forResource: "da_bridge", withExtension: "py")
         guard let bridgeURL = bridgeURL,
               let bridgeSource = try? String(contentsOf: bridgeURL, encoding: .utf8) else {

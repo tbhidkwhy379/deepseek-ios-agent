@@ -18,6 +18,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: macos-15
@@ -237,6 +241,17 @@ jobs:
           IPA_UNSIGNED="DeepSeekAgent-$VERSION.ipa"
           IPA_SIGNED="DeepSeekAgent-$VERSION-signed.ipa"
           SOURCE="deepseek-ios-agent-$VERSION-source.zip"
+          python3 scripts/generate_update_manifest.py "$VERSION"
+          python3 scripts/update_source_json.py "$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add source.json update_manifest.json
+          if git diff --cached --quiet; then
+            echo "source.json and update_manifest.json already up to date"
+          else
+            git commit -m "Update source.json and update_manifest.json for v$VERSION"
+            git push origin HEAD:main
+          fi
           cp DeepSeekAgent.ipa "$IPA_UNSIGNED"
           if [ -f DeepSeekAgent-signed.ipa ]; then cp DeepSeekAgent-signed.ipa "$IPA_SIGNED"; fi
           git archive --format=zip --prefix="deepseek-ios-agent-$VERSION/" -o "$SOURCE" HEAD
@@ -254,13 +269,4 @@ jobs:
                 --notes "$NOTES"
             fi
           fi
-          python3 scripts/update_source_json.py "$VERSION"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add source.json
-          if git diff --cached --quiet; then
-            echo "source.json already up to date"
-          else
-            git commit -m "Update source.json for v$VERSION"
-            git push origin HEAD:main
-          fi
+          echo "source.json and update_manifest.json committed above"

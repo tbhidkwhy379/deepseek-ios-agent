@@ -21,6 +21,7 @@ targets:
     platform: iOS
     sources:
       - path: DeepSeekAgentApp.swift
+      - path: updater.swift
       - path: LinuxRuntimeManager.swift
       - path: PythonBridge.m
       - path: PythonBridge.h

@@ -67,15 +67,17 @@ TOKEN_FILE = os.environ.get("DA_GITHUB_TOKEN_FILE", os.path.expanduser("~/.githu
 # Core app files and system paths the agent must never read or change.
 PROTECTED_FILENAMES = (
     "da_bridge.py", "LinuxRuntimeManager.swift", "ISHHost.m", "ISHHost.h",
-    "PythonBridge.m", "PythonBridge.h", "DeepSeekAgentApp.swift",
+    "PythonBridge.m", "PythonBridge.h", "DeepSeekAgentApp.swift", "updater.swift",
+    "DAUpdater", "update_manifest.json", "Updates", ".staging", ".backup",
     "build_rootfs.sh", "build_ish_ios.sh", "project.yml", "Info.plist",
     "AppBridging.h", "source.json", "ish-rootfs", ".github/workflows",
     "meta.db",
 )
 PROTECTED_WORKSPACE_NAMES = {
     "da_bridge.py", "da_bridge.pyc", "linuxruntimemanager.swift", "ishhost.m",
-    "pythonbridge.m", "deepseekagentapp.swift", "build_rootfs.sh", "build_ish_ios.sh",
-    "project.yml", "info.plist", "source.json", ".github",
+    "pythonbridge.m", "deepseekagentapp.swift", "updater.swift", "daupdater",
+    "update_manifest.json", "updates", ".staging", ".backup",
+    "build_rootfs.sh", "build_ish_ios.sh", "project.yml", "info.plist", "source.json", ".github",
 }
 _PROTECTED_SYSTEM_RE = re.compile(r"(?<![\w.-])/(?:etc|usr|bin|sbin|lib|boot|proc|sys|dev|root)(?:/|\b)")
 _wait_cancel = threading.Event()
