@@ -24,10 +24,10 @@ Credit to Claude and Freebuff. The Linux shell is based on [iSH](https://github.
 
 ## Download
 
-Latest release: **Version 1.1.0** — https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/tag/v1.1.0
+Latest release: **Version 1.0.6** — https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/tag/v1.0.6
 
-- [DeepSeekAgent-1.1.0.ipa](https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.1.0/DeepSeekAgent-1.1.0.ipa) — the unsigned app file.
-- [deepseek-ios-agent-1.1.0-source.zip](https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.1.0/deepseek-ios-agent-1.1.0-source.zip) — the complete source code, including the vendored iSH core.
+- [DeepSeekAgent-1.1.0.ipa](https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.6/DeepSeekAgent-1.1.0.ipa) — the unsigned app file.
+- [deepseek-ios-agent-1.1.0-source.zip](https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.6/deepseek-ios-agent-1.1.0-source.zip) — the complete source code, including the vendored iSH core.
 
 Older versions are still here: https://github.com/tbhidkwhy379/deepseek-ios-agent/releases
 
@@ -86,7 +86,7 @@ apk add github-cli              # gh command
 
 Every push to `main` runs the **Build unsigned IPA** workflow and makes an IPA artifact.
 
-To publish a release, run the workflow by hand and enter a version, for example `1.1.1`. The workflow creates the release with the IPA and source zip.
+To publish a release, run the workflow by hand and enter a version, for example `1.0.7`. The workflow creates the release with the IPA and source zip.
 
 The build does these steps on a macOS runner with no signing identity:
 
