@@ -522,5 +522,3 @@ final class DAUpdater: NSObject, URLSessionDownloadDelegate {
         if downloadFinished { urlSession = nil }
     }
 }
-SWIFT
-echo done
