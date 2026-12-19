@@ -93,46 +93,6 @@ apk add github-cli              # gh command
 | `/wait <seconds>` | Waits 1-300 seconds, then returns `Wait finished (<N>s)`. |
 | `/download <url> [path]` | Downloads one http(s) file into `/workspace` and waits. |
 | `/install <package...>` | Runs `apk add --no-cache` and waits for completion. |
-
-## Build and release
-
-Every push to `main` runs the **Build unsigned IPA** workflow and makes an IPA artifact.
-
-To publish a release, run the workflow by hand and enter a version, for example `1.0.7`. The workflow creates the release with the IPA and source zip.
-
-The build does these steps on a macOS runner with no signing identity:
-
-1. Downloads the Python runtime for the in-app Python fallback.
-2. Builds the vendored iSH core as unsigned static libraries with `scripts/build_ish_ios.sh`.
-3. Downloads Alpine's i386 minirootfs, builds iSH's `fakefsify`, and creates `ish-rootfs/base` with `scripts/build_rootfs.sh`. This generated folder is in `.gitignore`.
-4. Builds the app with `CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, `CODE_SIGN_IDENTITY=""`, `DEVELOPMENT_TEAM=""` and a unique bundle ID.
-5. Packages `DeepSeekAgent.app` inside `Payload/` and zips it into the unsigned `.ipa`.
-
-To build by hand on a Mac:
-
-```sh
-brew install xcodegen meson ninja llvm lld libarchive
-bash scripts/build_ish_ios.sh
-bash scripts/build_rootfs.sh
-xcodegen generate
-xcodebuild -project DeepSeekAgent.xcodeproj -scheme DeepSeekAgent \
-  -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
-  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-  CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="" build
-```
-
-
-## Signed IPA secrets
-
-The workflow also builds `DeepSeekAgent-signed.ipa`. Set these repository secrets for a full Apple-signed build:
-
-- `APPLE_CERTIFICATE_P12_BASE64`
-- `APPLE_CERTIFICATE_PASSWORD`
-- `APPLE_PROVISIONING_PROFILE_BASE64`
-- `APPLE_TEAM_ID`
-
-If these secrets are not set, the workflow creates an ad-hoc signed IPA for TrollStore or LiveContainer.
-
 ## Disclaimer & Terms of Service
 
 This project is an independent, non-commercial tool provided for educational and personal use only. Users are responsible for complying with DeepSeek's Terms of Service and applicable usage policies. Automated interaction with consumer web interfaces may result in rate limiting, CAPTCHAs, or account restrictions—if you run heavy or continuous agent workflows, toggle on **API Fallback Mode** and use an official API key.
