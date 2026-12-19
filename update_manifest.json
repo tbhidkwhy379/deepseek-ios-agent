@@ -7,8 +7,8 @@
       "id": "da_bridge",
       "remotePath": "da_bridge.py",
       "localRelPath": "da_bridge.py",
-      "sha256": "0d58072b539af35646bf87b92391f1863a9d8527bb233a8ef35136736829c716",
-      "size": 36204,
+      "sha256": "c7b27d9c1957a3ae9ce7df0b323b3fdcc33ddfb183c45cec388b9e83a3969779",
+      "size": 36468,
       "restartRequired": true
     },
     {
@@ -39,8 +39,8 @@
       "id": "main",
       "remotePath": "main.js",
       "localRelPath": "main.js",
-      "sha256": "07511663f561253a4ed7402412adddecda008e9f441e35ed3feac066b26cb4a2",
-      "size": 76320,
+      "sha256": "6c47e46ec416747f66a32e0336ee80f4d4424cbc57bf793aad8dbd6ed0cfdd58",
+      "size": 76439,
       "restartRequired": false
     },
     {
