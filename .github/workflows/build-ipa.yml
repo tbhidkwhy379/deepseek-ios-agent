@@ -1,8 +1,9 @@
-# Builds an UNSIGNED .ipa you can sideload with SideStore.
+# Builds unsigned and signed .ipa files you can sideload.
 # Runs automatically on every push to main, or by hand:
-#   GitHub -> Actions tab -> "Build unsigned IPA" -> Run workflow.
-# The result is under the finished run, section "Artifacts": DeepSeekAgent-ipa
-name: Build unsigned IPA
+#   GitHub -> Actions tab -> "Build IPA" -> Run workflow.
+# The result is under the finished run, section "Artifacts":
+#   DeepSeekAgent-ipa and DeepSeekAgent-signed-ipa
+name: Build IPA
 
 on:
   push:
@@ -68,7 +69,6 @@ jobs:
           DEST="Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
           if [ -n "$SRC" ]; then
             echo "Using uploaded image $SRC as the app icon"
-            # Make a 1024x1024 image without transparency (iOS icons must be opaque).
             sips -s format jpeg -s formatOptions 100 --resampleHeightWidthMax 1024 "$SRC" --out /tmp/app-icon.jpg >/dev/null
             sips -s format png --padToHeightWidth 1024 1024 --padColor 0B1220 /tmp/app-icon.jpg --out "$DEST" >/dev/null
           else
@@ -103,9 +103,6 @@ jobs:
           set -euo pipefail
           APP="$PWD/build/Build/Products/Release-iphoneos/DeepSeekAgent.app"
           test -d "$APP" || { echo "App not found at $APP"; find build -name '*.app' -maxdepth 6; exit 1; }
-          # The app is unsigned (SideStore signs it), so do not sign here.
-          # utils.sh signs each module framework with codesign; remove that line
-          # and the log line that uses the signing identity.
           sed -i '' -e '/\/usr\/bin\/codesign/d' -e '/EXPANDED_CODE_SIGN_IDENTITY/d' Python.xcframework/build/utils.sh
           export CODESIGNING_FOLDER_PATH="$APP"
           export PROJECT_DIR="$PWD"
@@ -115,26 +112,21 @@ jobs:
           export ARCHS="arm64"
           source Python.xcframework/build/utils.sh
           install_python Python.xcframework
-          # Check the pieces the app needs at launch:
           test -f "$APP/Frameworks/Python.framework/Python" || { echo "Missing Python.framework"; ls "$APP/Frameworks"; exit 1; }
           test -f "$APP/python/lib/python3.15/os.py" || { echo "Missing Python stdlib"; exit 1; }
           test -n "$(ls "$APP"/Frameworks/select.framework 2>/dev/null)" || { echo "Missing select module framework"; ls "$APP/Frameworks" | head -40; exit 1; }
-          test -f "$APP/bridge.py" || { echo "Missing bridge.py in app"; exit 1; }
+          test -f "$APP/da_bridge.py" || { echo "Missing da_bridge.py in app"; exit 1; }
           du -sh "$APP" "$APP/python" "$APP/Frameworks"
 
-      - name: Package the .ipa
+      - name: Package the unsigned .ipa
         run: |
           APP="build/Build/Products/Release-iphoneos/DeepSeekAgent.app"
           test -d "$APP" || { echo "App not found at $APP"; find build -name '*.app' -maxdepth 6; exit 1; }
-          # The scripts must be inside the app, or the agent will not load:
           for f in config parser deepseek main; do test -f "$APP/$f.js" || { echo "Missing $f.js in app"; exit 1; }; done
-          test -f "$APP/bridge.py" || { echo "Missing bridge.py in app"; exit 1; }
+          test -f "$APP/da_bridge.py" || { echo "Missing da_bridge.py in app"; exit 1; }
           test -f "$APP/ish-rootfs/base/meta.db" || { echo "Missing embedded Alpine rootfs (meta.db)"; exit 1; }
           test -d "$APP/ish-rootfs/base/data" || { echo "Missing embedded Alpine rootfs (data)"; exit 1; }
           test -f "$APP/Assets.car" || { echo "Missing app icon assets"; exit 1; }
-          echo "App bundles:"
-          ls -la "$APP" | head -30
-          # Confirm the app itself is unsigned (SideStore signs it after download).
           if codesign -dv "$APP" 2>&1 | grep -q 'Authority='; then
             echo "error: app has a code signature authority"; exit 1
           fi
@@ -144,12 +136,51 @@ jobs:
           zip -qry DeepSeekAgent.ipa Payload
           ls -lh DeepSeekAgent.ipa
 
-      - name: Upload the .ipa
+      - name: Sign and package the signed .ipa
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/DeepSeekAgent.app"
+          rm -rf Payload-signed DeepSeekAgent-signed.ipa
+          mkdir Payload-signed
+          cp -R "$APP" Payload-signed/DeepSeekAgent.app
+          SIGNED_APP="Payload-signed/DeepSeekAgent.app"
+          if [ -n "${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}" ]; then
+            echo "${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}" | base64 -d > /tmp/cert.p12
+            security create-keychain -p "" /tmp/build.keychain >/dev/null
+            security import /tmp/cert.p12 -k /tmp/build.keychain -P "${{ secrets.APPLE_CERTIFICATE_PASSWORD }}" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "" /tmp/build.keychain
+            security default-keychain -s /tmp/build.keychain
+            if [ -n "${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}" ]; then
+              echo "${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}" | base64 -d > /tmp/profile.mobileprovision
+              PROFILE_UUID="$(grep -a -A1 UUID /tmp/profile.mobileprovision | grep -oE '[0-9A-F-]{36}' | head -1)"
+              mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+              cp /tmp/profile.mobileprovision "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+              cp /tmp/profile.mobileprovision "$SIGNED_APP/embedded.mobileprovision"
+            fi
+            IDENTITY="$(security find-identity -v -p codesigning /tmp/build.keychain | grep -E 'iPhone Distribution|Apple Development|Apple Distribution' | head -1 | sed -E 's/.*"(.*)".*/\1/')"
+            test -n "$IDENTITY"
+            codesign --force --deep --sign "$IDENTITY" "$SIGNED_APP"
+          else
+            codesign --force --deep --sign - "$SIGNED_APP" || true
+          fi
+          zip -qry DeepSeekAgent-signed.ipa Payload-signed
+          ls -lh DeepSeekAgent-signed.ipa
+
+      - name: Upload the unsigned .ipa
         uses: actions/upload-artifact@v4
         with:
           name: DeepSeekAgent-ipa
           path: DeepSeekAgent.ipa
           if-no-files-found: error
+          retention-days: 2
+
+      - name: Upload the signed .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeepSeekAgent-signed-ipa
+          path: DeepSeekAgent-signed.ipa
+          if-no-files-found: warn
+          retention-days: 2
 
       - name: Build the app for the iOS Simulator (for the runtime test)
         run: |
@@ -203,14 +234,54 @@ jobs:
             ""|*[!0-9.]*) echo "Version must look like 1.0"; exit 1 ;;
           esac
           TAG="v$VERSION"
-          IPA="DeepSeekAgent-$VERSION.ipa"
+          IPA_UNSIGNED="DeepSeekAgent-$VERSION.ipa"
+          IPA_SIGNED="DeepSeekAgent-$VERSION-signed.ipa"
           SOURCE="deepseek-ios-agent-$VERSION-source.zip"
-          cp DeepSeekAgent.ipa "$IPA"
+          cp DeepSeekAgent.ipa "$IPA_UNSIGNED"
+          if [ -f DeepSeekAgent-signed.ipa ]; then cp DeepSeekAgent-signed.ipa "$IPA_SIGNED"; fi
           git archive --format=zip --prefix="deepseek-ios-agent-$VERSION/" -o "$SOURCE" HEAD
+          NOTES="## Added\n- In-app updater and /wait, /download, /install commands.\n\n## Changed\n- Renamed ZeroScript references to DeepSeek Agent.\n- Hardened workspace reset and path protection.\n\n## Fixed\n- Core and bridge files now survive workspace reset."
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$IPA" "$SOURCE" --clobber
+            gh release upload "$TAG" "$IPA_UNSIGNED" ${IPA_SIGNED:+$IPA_SIGNED} "$SOURCE" --clobber
           else
-            gh release create "$TAG" "$IPA" "$SOURCE" \
-              --target "$GITHUB_SHA" --title "Version $VERSION" --latest \
-              --notes "Version $VERSION. Unsigned IPA for SideStore and full source code."
+            if [ -f "$IPA_SIGNED" ]; then
+              gh release create "$TAG" "$IPA_UNSIGNED" "$IPA_SIGNED" "$SOURCE" \
+                --target "$GITHUB_SHA" --title "Version $VERSION" --latest \
+                --notes "$NOTES"
+            else
+              gh release create "$TAG" "$IPA_UNSIGNED" "$SOURCE" \
+                --target "$GITHUB_SHA" --title "Version $VERSION" --latest \
+                --notes "$NOTES"
+            fi
+          fi
+          python3 - "$VERSION" <<'PY'
+import json, os, sys, datetime
+path = "source.json"
+version = os.environ.get("VERSION") or sys.argv[1]
+with open(path, encoding="utf-8") as fh:
+    data = json.load(fh)
+app = data["apps"][0]
+version_entry = {
+    "version": version,
+    "date": datetime.date.today().isoformat(),
+    "localizedDescription": "Added /wait, /download, /install, protected workspace cleanup, anti-dim, in-app updater, signed IPA workflow, and cleanup workflow.",
+    "downloadURL": f"https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v{version}/DeepSeekAgent-{version}.ipa",
+    "size": 0,
+}
+if app["versions"] and app["versions"][0].get("version") == version:
+    app["versions"][0] = version_entry
+else:
+    app["versions"].insert(0, version_entry)
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(data, fh, indent=2)
+    fh.write("\n")
+PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add source.json
+          if git diff --cached --quiet; then
+            echo "source.json already up to date"
+          else
+            git commit -m "Update source.json for v$VERSION"
+            git push origin HEAD:main
           fi

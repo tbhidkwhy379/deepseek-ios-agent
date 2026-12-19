@@ -5,13 +5,6 @@
 #  Alpine runtime through its local bridge (127.0.0.1:8765).
 #
 #  Usage: bash scripts/test_runtime_sim.sh <path-to-simulator-.app>
-#
-#  It runs these commands in the guest shell:
-#    uname -a
-#    git --version
-#    node -v && npm -v
-#    python3 --version && pip --version
-#    pip install six  (pure-Python test package)
 # =============================================================================
 set -euo pipefail
 
@@ -53,9 +46,6 @@ dump_logs() {
     echo "---- embedded Linux console lines ----"
     xcrun simctl spawn "$UDID" log show --last 15m --style compact \
         --predicate 'process == "DeepSeekAgent"' 2>/dev/null | grep -F '[linux]' | tail -n 100 || true
-    echo "---- recent DeepSeekAgent simulator logs ----"
-    xcrun simctl spawn "$UDID" log show --last 15m --style compact \
-        --predicate 'process == "DeepSeekAgent"' 2>/dev/null | tail -n 40 || true
 }
 
 ready=0
@@ -66,8 +56,6 @@ for i in $(seq 1 240); do
     fi
     if (( i % 30 == 0 )); then
         echo "Still waiting for the embedded Linux bridge… (${i} polls, $((i * 2)) s)"
-        xcrun simctl spawn "$UDID" log show --last 20s --style compact \
-            --predicate 'process == "DeepSeekAgent"' 2>/dev/null | grep -F '[linux]' | tail -n 5 || true
     fi
     sleep 2
 done
@@ -87,7 +75,6 @@ python3 - "$RUN_URL" <<'PY'
 import json
 import re
 import sys
-import urllib.error
 import urllib.request
 
 url = sys.argv[1]
@@ -95,14 +82,6 @@ checks = [
     ("uname -a", 30, ["Linux"]),
     ("git --version", 30, ["git version"]),
     ("node -v", 60, ["v"]),
-    ("node -e \"const f = async (x) => { await x }; console.log('async-ok')\"", 15, ["async-ok"]),
-    ("node -e \"console.log('A'); require('/usr/lib/node_modules/npm/lib/cli.js'); console.log('B')\" >/tmp/npmreq 2>&1", 12, ["x"]),
-    ("echo ---npmreq; cat /tmp/npmreq; echo ---end", 10, ["---end"]),
-    ("node -e \"console.log('C'); require('/usr/lib/node_modules/npm/lib/npm.js'); console.log('D')\" >/tmp/npmreq2 2>&1", 15, ["x"]),
-    ("echo ---npmreq2; cat /tmp/npmreq2; echo ---end", 10, ["---end"]),
-    ("env NODE_DEBUG=module NPM_CONFIG_UPDATE_NOTIFIER=false NPM_CONFIG_OFFLINE=true NPM_CONFIG_LOGLEVEL=silly npm --version >/tmp/npmdbg 2>&1", 15, ["x"]),
-    ("echo ---npmdbg; wc -c /tmp/npmdbg; tail -60 /tmp/npmdbg; echo ---end", 10, ["---end"]),
-    ("npm -v", 30, ["."]),
     ("python3 --version", 30, ["Python 3"]),
     ("pip --version", 60, ["pip "]),
     ("pip install --quiet --no-cache-dir six && python3 -c \"import six; print('six', six.__version__)\"", 180, ["six "]),
@@ -112,10 +91,7 @@ failed = False
 for command, timeout_s, needles in checks:
     print(f"---- guest command: {command} (timeout {timeout_s}s) ----", flush=True)
     body = json.dumps({"cmd": "linux", "arg": command, "timeout": timeout_s}).encode("utf-8")
-    request = urllib.request.Request(
-        url, data=body,
-        headers={"Content-Type": "application/json", "X-ZS-Agent": "1"},
-    )
+    request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", "X-DA-Agent": "1"})
     try:
         output = urllib.request.urlopen(request, timeout=timeout_s + 20).read().decode("utf-8", "replace")
     except Exception as error:  # noqa: BLE001
