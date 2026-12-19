@@ -328,7 +328,7 @@ final class DAUpdater: NSObject, URLSessionDownloadDelegate {
 
                 do {
                     if FileManager.default.fileExists(atPath: localURL.path) {
-                        try FileManager.default.replaceItemAt(localURL, withItemAt: staged, backupItemName: nil, resultingItemURL: nil)
+                        try FileManager.default.replaceItemAt(localURL, withItemAt: staged, backupItemName: nil)
                     } else {
                         try FileManager.default.moveItem(at: staged, to: localURL)
                     }
