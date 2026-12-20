@@ -13,6 +13,7 @@
 
 ### Fixed
 - Embedded iSH Linux server crash when the app is backgrounded while online: the app keeps the runtime and bridge running in the background, checks the bridge with a watchdog, and recovers it if it stops answering. iSH still saves and reopens sockets as a last resort when background time ends, `da_bridge.py` guards broken connections and restarts its listener, and the app checks and recovers the bridge on return.
+- Background watchdog and bridge recovery are now serialized: late health checks, stale background timers, and foreground/background changes cannot suspend or resume iSH at the wrong time.
 
 ## 1.1.0 - 2026-12-19
 

@@ -108,9 +108,15 @@ final class LinuxRuntimeManager: ObservableObject {
     private var healthPollsLeft = 0
     private var observers: [NSObjectProtocol] = []
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var backgroundTaskGeneration = 0
     private var wasInBackground = false
     private var socketsSaved = false
     private var backgroundWatchdog: Timer?
+    private var watchdogGeneration = 0
+    private var recoveryInFlight = false
+    private var recoveryWaiters: [([String: Any]) -> Void] = []
+    private var recoveryAttempt = 0
+    private var recoveryGeneration = 0
 
     private init() {
         da_ish_set_log_handler { [weak self] text in
@@ -143,6 +149,7 @@ final class LinuxRuntimeManager: ObservableObject {
     }
 
     private func appDidEnterBackground() {
+        guard !wasInBackground else { return }
         wasInBackground = true
         // Do not suspend iSH here. Keep the whole app and bridge running.
         // Location mode keeps the app alive with no time limit. Without it,
@@ -171,18 +178,21 @@ final class LinuxRuntimeManager: ObservableObject {
 
     private func beginBackgroundTask() {
         guard backgroundTask == .invalid else { return }
+        backgroundTaskGeneration &+= 1
+        let generation = backgroundTaskGeneration
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "DeepSeekAgentRuntime") { [weak self] in
-            DispatchQueue.main.async { self?.backgroundTimeExpired() }
+            DispatchQueue.main.async { self?.backgroundTimeExpired(generation: generation) }
         }
     }
 
-    private func backgroundTimeExpired() {
-        guard backgroundTask != .invalid else { return }
+    private func backgroundTimeExpired(generation: Int) {
+        guard generation == backgroundTaskGeneration, backgroundTask != .invalid else { return }
         endBackgroundTask()
         // Location updates keep the app alive after the short background task
         // ends, so do not suspend iSH in that mode.
         guard wasInBackground, backgroundMode != "location", da_ish_is_running() else { return }
         stopBackgroundWatchdog()
+        cancelRecovery()
         if !socketsSaved {
             da_ish_on_suspend()
             socketsSaved = true
@@ -191,6 +201,7 @@ final class LinuxRuntimeManager: ObservableObject {
     }
 
     private func endBackgroundTask() {
+        backgroundTaskGeneration &+= 1
         if backgroundTask != .invalid {
             UIApplication.shared.endBackgroundTask(backgroundTask)
             backgroundTask = .invalid
@@ -201,72 +212,107 @@ final class LinuxRuntimeManager: ObservableObject {
     /// stops answering, reopen iSH sockets and recover it without waiting for
     /// the app to return to the foreground.
     private func startBackgroundWatchdog() {
-        backgroundWatchdog?.invalidate()
+        stopBackgroundWatchdog()
+        let generation = watchdogGeneration
         let timer = Timer(timeInterval: 15.0, repeats: true) { [weak self] _ in
-            guard let self = self, self.wasInBackground else { return }
-            self.probeHealth { [weak self] ok in
-                guard let self = self, !ok, self.wasInBackground, da_ish_is_running() else { return }
-                DispatchQueue.main.async {
-                    guard self.wasInBackground else { return }
-                    if self.socketsSaved {
-                        da_ish_on_resume()
-                        self.socketsSaved = false
-                    }
-                    self.recoverBridge { _ in }
-                }
-            }
+            self?.checkBridgeInBackground(generation: generation)
         }
         RunLoop.main.add(timer, forMode: .common)
         backgroundWatchdog = timer
     }
 
     private func stopBackgroundWatchdog() {
+        watchdogGeneration &+= 1
         backgroundWatchdog?.invalidate()
         backgroundWatchdog = nil
     }
 
-    /// Checks the embedded bridge and tries to recover it after backgrounding.
-    func recoverBridge(completion: @escaping ([String: Any]) -> Void) {
+    private func checkBridgeInBackground(generation: Int) {
+        guard wasInBackground, generation == watchdogGeneration, da_ish_is_running() else { return }
         probeHealth { [weak self] ok in
-            guard let self = self else { return }
-            if ok {
-                DispatchQueue.main.async {
-                    self.markBridgeReadyIfNeeded("Bridge is ready again on 127.0.0.1:8765.")
-                    completion(["ok": true, "state": self.state.label, "log": self.log])
+            DispatchQueue.main.async {
+                guard let self = self, !ok,
+                      self.wasInBackground,
+                      generation == self.watchdogGeneration,
+                      da_ish_is_running() else { return }
+                if self.socketsSaved {
+                    da_ish_on_resume()
+                    self.socketsSaved = false
                 }
-                return
+                self.recoverBridge { _ in }
             }
-            self.retryRecover(attemptsLeft: 4, completion: completion)
         }
     }
 
-    private func retryRecover(attemptsLeft: Int, completion: @escaping ([String: Any]) -> Void) {
-        guard attemptsLeft > 0 else {
+    /// Checks the embedded bridge and tries to recover it after backgrounding.
+    /// Runs one recovery at a time on the main thread, so a late watchdog
+    /// probe cannot resume sockets after the app suspended them.
+    func recoverBridge(completion: @escaping ([String: Any]) -> Void) {
+        if Thread.isMainThread {
+            requestRecovery(completion: completion)
+        } else {
             DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
+                self?.requestRecovery(completion: completion)
+            }
+        }
+    }
+
+    private func requestRecovery(completion: @escaping ([String: Any]) -> Void) {
+        recoveryWaiters.append(completion)
+        guard !recoveryInFlight else { return }
+        recoveryInFlight = true
+        recoveryAttempt = 0
+        recoveryGeneration &+= 1
+        attemptRecovery(generation: recoveryGeneration)
+    }
+
+    private func attemptRecovery(generation: Int) {
+        guard recoveryInFlight, generation == recoveryGeneration else { return }
+        probeHealth { [weak self] ok in
+            DispatchQueue.main.async {
+                guard let self = self, self.recoveryInFlight,
+                      generation == self.recoveryGeneration else { return }
+                if ok {
+                    let message = self.recoveryAttempt == 0
+                        ? "Bridge is ready again on 127.0.0.1:8765."
+                        : "Bridge recovered on 127.0.0.1:8765."
+                    self.markBridgeReadyIfNeeded(message)
+                    self.finishRecovery(ok: true)
+                    return
+                }
+                if self.recoveryAttempt >= 4 {
+                    if da_ish_is_running() {
+                        da_ish_on_resume()
+                    }
+                    self.finishRecovery(ok: false)
+                    return
+                }
+                self.recoveryAttempt += 1
                 if da_ish_is_running() {
                     da_ish_on_resume()
                 }
-                completion(["ok": false, "state": self.state.label, "log": self.log])
-            }
-            return
-        }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            guard let self = self else { return }
-            if da_ish_is_running() {
-                da_ish_on_resume()
-            }
-            self.probeHealth { ok in
-                if ok {
-                    DispatchQueue.main.async {
-                        self.markBridgeReadyIfNeeded("Bridge recovered on 127.0.0.1:8765.")
-                        completion(["ok": true, "state": self.state.label, "log": self.log])
-                    }
-                } else {
-                    self.retryRecover(attemptsLeft: attemptsLeft - 1, completion: completion)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                    self?.attemptRecovery(generation: generation)
                 }
             }
         }
+    }
+
+    private func finishRecovery(ok: Bool) {
+        recoveryInFlight = false
+        let waiters = recoveryWaiters
+        recoveryWaiters = []
+        let reply: [String: Any] = ["ok": ok, "state": state.label, "log": log]
+        for waiter in waiters { waiter(reply) }
+    }
+
+    private func cancelRecovery() {
+        recoveryGeneration &+= 1
+        recoveryInFlight = false
+        let waiters = recoveryWaiters
+        recoveryWaiters = []
+        let reply: [String: Any] = ["ok": false, "state": state.label, "log": log]
+        for waiter in waiters { waiter(reply) }
     }
 
     private func markBridgeReadyIfNeeded(_ message: String) {
