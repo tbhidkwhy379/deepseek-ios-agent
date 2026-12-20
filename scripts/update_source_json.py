@@ -33,7 +33,7 @@ else:
 version_entry = {
     "version": version,
     "date": date.today().isoformat(),
-    "localizedDescription": "Version " + version + ". Remove silent audio background running; the background setting now offers only Off and Location. Fix background crash in the embedded iSH Linux server: save and reopen bridge sockets on background and foreground, guard broken connections, and recover the bridge on return. Start the agent without sending a prompt, and use Send Prompt or Resend Prompt to send the system prompt again. Includes /pip for Python packages and /install, /download, /wait commands.",
+    "localizedDescription": "Version " + version + ". Remove silent audio background running; the background setting now offers only Off and Location. Background mode now keeps the whole app and bridge running instead of only saving sockets. Location mode keeps the runtime alive with no time limit; without location the app holds background time and saves sockets only when it ends. A watchdog checks and recovers the bridge while hidden. Start the agent without sending a prompt, and use Send Prompt to send the system prompt. Includes /pip for Python packages and /install, /download, /wait commands.",
     "downloadURL": f"https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v{version}/DeepSeekAgent-{version}.ipa",
     "size": size,
 }

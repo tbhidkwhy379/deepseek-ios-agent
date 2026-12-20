@@ -260,7 +260,7 @@ jobs:
             fi
           cp DeepSeekAgent.ipa "$IPA_UNSIGNED"
           git archive --format=zip --prefix="deepseek-ios-agent-$VERSION/" -o "$SOURCE" HEAD
-          NOTES="Version $VERSION. Remove silent audio background running; the background setting now offers only Off and Location. Fix background crash in the embedded iSH Linux server: save and reopen bridge sockets on background and foreground, guard broken connections, and recover the bridge on return. Start the agent without sending a prompt, and use Send Prompt or Resend Prompt to send the system prompt again. Includes /pip for Python packages and /install, /download, /wait commands."
+          NOTES="Version $VERSION. Remove silent audio background running; the background setting now offers only Off and Location. Background mode now keeps the whole app and bridge running instead of only saving sockets. Location mode keeps the runtime alive with no time limit; without location the app holds background time and saves sockets only when it ends. A watchdog checks and recovers the bridge while hidden. Start the agent without sending a prompt, and use Send Prompt to send the system prompt. Includes /pip for Python packages and /install, /download, /wait commands."
           # Only the unsigned IPA and the source zip go to the release.
           # The signed IPA stays in the workflow artifacts and is never published.
           if gh release view "$TAG" >/dev/null 2>&1; then

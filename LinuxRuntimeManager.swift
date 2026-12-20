@@ -110,6 +110,7 @@ final class LinuxRuntimeManager: ObservableObject {
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var wasInBackground = false
     private var socketsSaved = false
+    private var backgroundWatchdog: Timer?
 
     private init() {
         da_ish_set_log_handler { [weak self] text in
@@ -121,9 +122,9 @@ final class LinuxRuntimeManager: ObservableObject {
             self.state = .failed("Linux stopped with code \(code). Reopen the app to try again.")
             self.appendLog("\n[linux] The guest stopped. Reopen the app to start it again.\n")
         }
-        // iOS removes the app's listening sockets when it suspends. iSH can
-        // save and reopen them, but the embedded host must tell it when the
-        // app goes to the background and comes back.
+        // iOS removes the app's listening sockets only when it suspends the
+        // app. Keep the whole runtime alive in the background while iOS allows
+        // it, and with location mode keep it alive with no time limit.
         let nc = NotificationCenter.default
         observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification,
                                         object: nil, queue: .main) { [weak self] _ in
@@ -137,34 +138,56 @@ final class LinuxRuntimeManager: ObservableObject {
 
     // MARK: - Background / foreground lifecycle
 
+    private var backgroundMode: String {
+        UserDefaults.standard.string(forKey: "daBackgroundMode") ?? "off"
+    }
+
     private func appDidEnterBackground() {
         wasInBackground = true
-        // With location on, iOS keeps the app (and its sockets) alive, so there
-        // is nothing to save or reopen.
-        let mode = UserDefaults.standard.string(forKey: "daBackgroundMode") ?? "off"
-        if mode == "off" && da_ish_is_running() {
-            da_ish_on_suspend()
-            socketsSaved = true
+        // Do not suspend iSH here. Keep the whole app and bridge running.
+        // Location mode keeps the app alive with no time limit. Without it,
+        // iOS gives us a short background time; save sockets only when it ends.
+        beginBackgroundTask()
+        startBackgroundWatchdog()
+        if backgroundMode == "location" {
+            appendLog("[linux] App in background. Location mode keeps the app and bridge running.\n")
+        } else {
+            appendLog("[linux] App in background. Keeping the app and bridge alive while iOS allows it.\n")
         }
-        endBackgroundTask()
-        // Ask iOS for a little extra time so a command in progress can finish
-        // and close its connection cleanly.
-        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "DeepSeekAgentBridge") { [weak self] in
-            self?.endBackgroundTask()
-        }
-        appendLog("[linux] App in background. Bridge sockets saved.\n")
     }
 
     private func appDidReturnToForeground() {
         guard wasInBackground else { return }
         wasInBackground = false
+        stopBackgroundWatchdog()
+        endBackgroundTask()
         if socketsSaved {
             da_ish_on_resume()
             socketsSaved = false
         }
-        endBackgroundTask()
         appendLog("[linux] App is back. Checking the bridge…\n")
         recoverBridge { _ in }
+    }
+
+    private func beginBackgroundTask() {
+        guard backgroundTask == .invalid else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "DeepSeekAgentRuntime") { [weak self] in
+            DispatchQueue.main.async { self?.backgroundTimeExpired() }
+        }
+    }
+
+    private func backgroundTimeExpired() {
+        guard backgroundTask != .invalid else { return }
+        endBackgroundTask()
+        // Location updates keep the app alive after the short background task
+        // ends, so do not suspend iSH in that mode.
+        guard wasInBackground, backgroundMode != "location", da_ish_is_running() else { return }
+        stopBackgroundWatchdog()
+        if !socketsSaved {
+            da_ish_on_suspend()
+            socketsSaved = true
+            appendLog("[linux] Background time ended. Bridge sockets saved until the app returns.\n")
+        }
     }
 
     private func endBackgroundTask() {
@@ -172,6 +195,34 @@ final class LinuxRuntimeManager: ObservableObject {
             UIApplication.shared.endBackgroundTask(backgroundTask)
             backgroundTask = .invalid
         }
+    }
+
+    /// Checks the bridge while the app is in the background. If the bridge
+    /// stops answering, reopen iSH sockets and recover it without waiting for
+    /// the app to return to the foreground.
+    private func startBackgroundWatchdog() {
+        backgroundWatchdog?.invalidate()
+        let timer = Timer(timeInterval: 15.0, repeats: true) { [weak self] _ in
+            guard let self = self, self.wasInBackground else { return }
+            self.probeHealth { [weak self] ok in
+                guard let self = self, !ok, self.wasInBackground, da_ish_is_running() else { return }
+                DispatchQueue.main.async {
+                    guard self.wasInBackground else { return }
+                    if self.socketsSaved {
+                        da_ish_on_resume()
+                        self.socketsSaved = false
+                    }
+                    self.recoverBridge { _ in }
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        backgroundWatchdog = timer
+    }
+
+    private func stopBackgroundWatchdog() {
+        backgroundWatchdog?.invalidate()
+        backgroundWatchdog = nil
     }
 
     /// Checks the embedded bridge and tries to recover it after backgrounding.

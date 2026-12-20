@@ -13,15 +13,15 @@ Credit to Claude and Freebuff. The Linux shell is based on [iSH](https://github.
 - **Runtime log.** Open ⚙ Settings and tap **Runtime log** to watch Linux boot output and first-start package installation live.
 - **GitHub access token.** Paste a token in ⚙ Settings. It is stored in the iOS Keychain and sent only to the local bridge for `/github` (`git push`, `gh`). The bridge hides it from command output and never shows it to the AI. Use a token with `repo` access, plus `workflow` if the agent edits workflow files, or a fine-grained token for the repositories you want.
 - **Saved DeepSeek login.** Your DeepSeek session cookies and local storage are saved securely in the iOS Keychain (with a private file fallback). They are restored on launch, so updating the IPA does not log you out.
-- **Agent inside DeepSeek.** The draggable 🤖 Agent panel reads command blocks, runs them through the local bridge, and returns results that start with `Result:`. Command results use `/py`, `/node`, `/linux`, `/github`, `/file` and `/compact`. **Start** starts the runtime and session without sending a prompt. **Send Prompt** / **Resend Prompt** sends the system prompt to DeepSeek at any time when idle.
+- **Agent inside DeepSeek.** The draggable 🤖 Agent panel reads command blocks, runs them through the local bridge, and returns results that start with `Result:`. Command results use `/py`, `/node`, `/linux`, `/github`, `/file` and `/compact`. **Start** starts the runtime and session without sending a prompt. **Send Prompt** sends the system prompt to DeepSeek at any time when idle.
 - **Command replies.** The prompt tells DeepSeek to put `|~|` after a command block. The agent sees `|~|` and clicks DeepSeek's Stop button to end the reply.
 - **Send files as files.** `/file <path>` sends files from the workspace as real chat attachments, not pasted text. Each file must be under 8 MB.
 - **Clear all files.** Open ⚙ Settings and tap **Clear all files** twice. This deletes user files in `/workspace` only; protected core and bridge files are kept. Stop the agent first.
 - **In-app updates.** Open ⚙ Settings → **Update** to check the latest GitHub release, read the notes, download the `.ipa`, and hand it to a sideloader or share sheet. Updates never delete workspace files.
 - **Keep screen awake.** Open ⚙ Settings and turn **Keep screen awake** on. It is on by default and turns off when the app is backgrounded.
 - **AltStore source.** Use `https://raw.githubusercontent.com/tbhidkwhy379/deepseek-ios-agent/main/source.json`.
-- **Background mode.** In ⚙ Settings, choose **Run in background**: **Off** or **Location**. Location keeps the app awake when you leave it. Silent audio is removed.
-- **Background recovery.** When the app goes to the background, the embedded iSH runtime saves its listening sockets, and the bridge reopens them when the app returns. `da_bridge.py` also guards broken connections and restarts its listener if it fails. The app checks the bridge when it returns to the foreground and recovers it automatically.
+- **Background mode.** In ⚙ Settings, choose **Run in background**: **Off** or **Location**. Location keeps the whole app and bridge running when you leave it. Without location, the app keeps running for the background time iOS allows. Silent audio is removed.
+- **Background recovery.** The app does not suspend iSH when it goes to the background. A watchdog checks the bridge while the app is hidden and recovers it if it stops answering. `da_bridge.py` guards broken connections and restarts its listener if it fails. If background time ends, iSH saves its listening sockets and reopens them when the app returns.
 - **Custom app icon.** Upload your own image to change the app icon.
 
 ## Download
@@ -61,7 +61,7 @@ Updates appear automatically in the sideloader when a new version is published.
 2. On first launch, wait for the Alpine Linux runtime to finish its first-start package install. Open ⚙ Settings → **Runtime log** to see progress.
 3. Tap the 🤖 Agent pill to open the panel.
 4. Tap **Start**. The app checks the embedded Linux bridge and the DeepSeek page, then starts the session without sending a prompt.
-5. Tap **Send Prompt** to send the system prompt to DeepSeek. Tap **Resend Prompt** at any time when the agent is idle to send the prompt again.
+5. Tap **Send Prompt** to send the system prompt to DeepSeek. Tap it again at any time when the agent is idle to send the prompt again.
 6. Type your task in the DeepSeek chat box and send it.
 7. Use **Bridge?** to check the runtime and tools. It should show `embedded Alpine Linux (iSH)` and a ✓ for `python`, `node` and `git`.
 8. Use **Stop** to stop the agent, **Compact** to start a fresh chat with a summary, and ⚙ Settings for the background mode, timeouts, GitHub token and **Clear all files**.

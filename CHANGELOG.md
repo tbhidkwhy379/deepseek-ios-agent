@@ -4,14 +4,15 @@
 
 ### Added
 - **Start** now starts the embedded runtime and agent session without sending a prompt.
-- **Send Prompt** / **Resend Prompt** button to send the system prompt again at any time when idle.
+- **Send Prompt** button to send the system prompt at any time when idle.
 - `/pip <package...>` handler that waits for `pip install` completion.
 
 ### Changed
 - Removed silent audio background running. The background setting now offers only **Off** and **Location**.
+- Background mode now keeps the whole app and bridge running. Location mode keeps the runtime alive with no time limit. Without location, the app holds background time and saves sockets only when that time ends.
 
 ### Fixed
-- Embedded iSH Linux server crash when the app is backgrounded while online: iSH now saves and reopens the bridge listening socket on background/foreground, `da_bridge.py` guards broken connections and restarts its listener, and the app checks and recovers the bridge on return.
+- Embedded iSH Linux server crash when the app is backgrounded while online: the app keeps the runtime and bridge running in the background, checks the bridge with a watchdog, and recovers it if it stops answering. iSH still saves and reopens sockets as a last resort when background time ends, `da_bridge.py` guards broken connections and restarts its listener, and the app checks and recovers the bridge on return.
 
 ## 1.1.0 - 2026-12-19
 

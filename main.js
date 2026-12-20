@@ -7,7 +7,7 @@
 //
 //  What happens, in plain words:
 //   1. You tap "Start" to start the runtime and session. Tap "Send Prompt" to
-//      send the system prompt to DeepSeek (tap it again to resend the prompt).
+//      send the system prompt to DeepSeek.
 //   2. You type a task. The agent watches DeepSeek's reply.
 //   3. When the reply contains a ###DA### block (e.g. /linux ls -la) the agent
 //      sends it to da_bridge.py, gets [EXIT_CODE]/[STDOUT]/[STDERR] back and
@@ -284,7 +284,7 @@
                 <option value="location">Location</option>
               </select>
             </label>
-            <div id="da-bg-note">Location uses the phone's location and shows a blue arrow. It keeps the agent running when you leave the app.</div>
+            <div id="da-bg-note">Location uses the phone's location and shows a blue arrow. It keeps the whole app and bridge running when you leave the app.</div>
             <label>GitHub access token (optional)
               <input type="password" id="da-set-token" placeholder="ghp_… or github_pat_…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
             </label>
@@ -779,7 +779,6 @@
       const busy = A.running || A.starting || A.compacting;
       btnStart.disabled = busy || !SET.enabled;
       btnPrompt.disabled = busy || !SET.enabled;
-      btnPrompt.textContent = A.promptSent ? "Resend Prompt" : "Send Prompt";
       btnStop.disabled = !(A.running || A.starting) || A.stopping;
       btnCompact.disabled = !A.started || A.starting || A.compacting || !SET.enabled;
       pill.textContent = !SET.enabled ? "🤖 Off" : (A.running ? "🤖 Working…" : (A.started ? "🤖 Ready" : "🤖 Agent"));
@@ -1431,7 +1430,7 @@
   }
 
   // ════════════════════════════════════════════════════════════════════════
-  //  STARTING A SESSION (no prompt) AND SENDING / RESENDING THE PROMPT
+  //  STARTING A SESSION (no prompt) AND SENDING THE PROMPT
   // ════════════════════════════════════════════════════════════════════════
   // Checks the embedded Linux bridge and DeepSeek composer, then marks the
   // session active. It does NOT send the system prompt to DeepSeek.
@@ -1481,7 +1480,7 @@
   }
 
   // Sends the system prompt (and carried-over summary, if any) to DeepSeek.
-  // Use it from the Send Prompt / Resend Prompt button at any time when idle.
+  // Use it from the Send Prompt button at any time when idle.
   async function sendPrompt(carry) {
     if (A.running || A.starting || A.compacting) return;
     if (!SET.enabled) { ui.toast("Agent is off. Turn it on in ⚙ Settings."); return; }
