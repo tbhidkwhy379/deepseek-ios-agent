@@ -7,6 +7,9 @@
 - **Send Prompt** / **Resend Prompt** button to send the system prompt again at any time when idle.
 - `/pip <package...>` handler that waits for `pip install` completion.
 
+### Changed
+- Removed silent audio background running. The background setting now offers only **Off** and **Location**.
+
 ### Fixed
 - Embedded iSH Linux server crash when the app is backgrounded while online: iSH now saves and reopens the bridge listening socket on background/foreground, `da_bridge.py` guards broken connections and restarts its listener, and the app checks and recovers the bridge on return.
 

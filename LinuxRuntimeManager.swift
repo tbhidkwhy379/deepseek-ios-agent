@@ -139,8 +139,8 @@ final class LinuxRuntimeManager: ObservableObject {
 
     private func appDidEnterBackground() {
         wasInBackground = true
-        // With silent audio or location on, iOS keeps the app (and its sockets)
-        // alive, so there is nothing to save or reopen.
+        // With location on, iOS keeps the app (and its sockets) alive, so there
+        // is nothing to save or reopen.
         let mode = UserDefaults.standard.string(forKey: "daBackgroundMode") ?? "off"
         if mode == "off" && da_ish_is_running() {
             da_ish_on_suspend()

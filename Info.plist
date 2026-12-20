@@ -62,11 +62,10 @@
     <key>LSSupportsOpeningDocumentsInPlace</key>
     <true/>
 
-    <!-- Background modes used by the agent's background setting: silent audio
-         or location updates keep the app awake while it is in the background. -->
+    <!-- Background mode used by the agent's background setting: location
+         updates keep the app awake while it is in the background. -->
     <key>UIBackgroundModes</key>
     <array>
-        <string>audio</string>
         <string>location</string>
     </array>
     <key>NSLocationWhenInUseUsageDescription</key>

@@ -31,7 +31,6 @@ import SwiftUI
 import WebKit
 import UIKit
 import Darwin
-import AVFoundation
 import CoreLocation
 import CryptoKit
 
@@ -213,17 +212,14 @@ enum CrashReporter {
 //  BackgroundKeeper: keeps the app awake in the background.
 // ----------------------------------------------------------------------------
 //  iOS pauses an app when it goes to the background. The app can stay awake
-//  in two ways, and the user chooses one in the agent settings (gear button):
-//   - "audio": play a silent sound in a loop (audio background mode).
-//   - "location": keep reading the phone's location (location background mode).
-//  The choice is saved, so it starts again on the next launch.
-//  The page is told the choice so the agent does not pause itself while the
-//  app is hidden.
+//  with location updates (location background mode), chosen in the agent
+//  settings (gear button). The choice is saved, so it starts again on the next
+//  launch. The page is told the choice so the agent does not pause itself while
+//  the app is hidden.
 final class BackgroundKeeper: NSObject, CLLocationManagerDelegate {
     static let shared = BackgroundKeeper()
     static let modeKey = "daBackgroundMode"
 
-    private var player: AVAudioPlayer?
     private let locationManager = CLLocationManager()
     private var mode = "off"
     private var pendingLocationReply: (([String: Any]) -> Void)?
@@ -236,8 +232,6 @@ final class BackgroundKeeper: NSObject, CLLocationManagerDelegate {
         locationManager.pausesLocationUpdatesAutomatically = false
         locationManager.showsBackgroundLocationIndicator = true
         locationManager.allowsBackgroundLocationUpdates = false
-        NotificationCenter.default.addObserver(self, selector: #selector(audioInterrupted(_:)),
-                                               name: AVAudioSession.interruptionNotification, object: nil)
     }
 
     /// Start the saved background mode (called once at launch).
@@ -245,12 +239,6 @@ final class BackgroundKeeper: NSObject, CLLocationManagerDelegate {
         let saved = UserDefaults.standard.string(forKey: BackgroundKeeper.modeKey) ?? "off"
         mode = "off"
         switch saved {
-        case "audio":
-            if startAudio() == nil {
-                mode = "audio"
-            } else {
-                UserDefaults.standard.set("off", forKey: BackgroundKeeper.modeKey)
-            }
         case "location":
             mode = "location"
             let auth = locationManager.authorizationStatus
@@ -287,7 +275,7 @@ final class BackgroundKeeper: NSObject, CLLocationManagerDelegate {
 
     /// Change the background mode. Calls completion with the new state and a message.
     func setMode(_ wanted: String, completion: @escaping ([String: Any]) -> Void) {
-        let newMode = ["off", "audio", "location"].contains(wanted) ? wanted : "off"
+        let newMode = ["off", "location"].contains(wanted) ? wanted : "off"
         if let pending = pendingLocationReply {
             pendingLocationReply = nil
             var old = state
@@ -295,31 +283,14 @@ final class BackgroundKeeper: NSObject, CLLocationManagerDelegate {
             pending(old)
         }
         switch newMode {
-        case "audio":
-            stopLocation()
-            if let error = startAudio() {
-                mode = "off"
-                UserDefaults.standard.set(mode, forKey: BackgroundKeeper.modeKey)
-                var reply = state
-                reply["error"] = error
-                reply["message"] = "Could not start silent audio: \(error)"
-                completion(reply)
-            } else {
-                mode = "audio"
-                UserDefaults.standard.set(mode, forKey: BackgroundKeeper.modeKey)
-                var reply = state
-                reply["message"] = "Silent audio is on. The app can keep running in the background."
-                completion(reply)
-            }
         case "location":
-            stopAudio()
             guard CLLocationManager.locationServicesEnabled() else {
                 stopLocation()
                 mode = "off"
                 UserDefaults.standard.set(mode, forKey: BackgroundKeeper.modeKey)
                 var reply = state
                 reply["error"] = "Location services are off"
-                reply["message"] = "Location services are off. Turn them on in Settings > Privacy & Security > Location Services, or choose silent audio."
+                reply["message"] = "Location services are off. Turn them on in Settings > Privacy & Security > Location Services."
                 completion(reply)
                 return
             }
@@ -330,7 +301,7 @@ final class BackgroundKeeper: NSObject, CLLocationManagerDelegate {
                 UserDefaults.standard.set(mode, forKey: BackgroundKeeper.modeKey)
                 var reply = state
                 reply["error"] = "Location permission is denied"
-                reply["message"] = "Location permission is denied. Allow location for DeepSeek Agent in the Settings app, or choose silent audio."
+                reply["message"] = "Location permission is denied. Allow location for DeepSeek Agent in the Settings app."
                 completion(reply)
                 return
             }
@@ -347,73 +318,12 @@ final class BackgroundKeeper: NSObject, CLLocationManagerDelegate {
             completion(reply)
         default:
             stopLocation()
-            stopAudio()
             mode = "off"
             UserDefaults.standard.set(mode, forKey: BackgroundKeeper.modeKey)
             var reply = state
             reply["message"] = "Background mode is off."
             completion(reply)
         }
-    }
-
-    // MARK: Silent audio
-
-    private func startAudio() -> String? {
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            try session.setActive(true)
-            let data = BackgroundKeeper.silentWAV(seconds: 1)
-            let player = try AVAudioPlayer(data: data)
-            player.numberOfLoops = -1
-            player.volume = 0.01
-            player.prepareToPlay()
-            guard player.play() else { return "the silent audio player did not start" }
-            self.player = player
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
-    }
-
-    private func stopAudio() {
-        player?.stop()
-        player = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
-    }
-
-    @objc private func audioInterrupted(_ note: Notification) {
-        guard mode == "audio",
-              let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-              AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.mode == "audio" else { return }
-            _ = self.startAudio()
-        }
-    }
-
-    /// A one-second WAV file filled with zero samples (silence).
-    private static func silentWAV(seconds: Int) -> Data {
-        let sampleRate = 44100
-        let channels = 1
-        let bits = 16
-        let dataSize = sampleRate * seconds * channels * bits / 8
-        var data = Data()
-        func put(_ text: String) { data.append(contentsOf: Array(text.utf8)) }
-        func put32(_ value: UInt32) {
-            var x = value.littleEndian
-            withUnsafeBytes(of: &x) { data.append(contentsOf: $0) }
-        }
-        func put16(_ value: UInt16) {
-            var x = value.littleEndian
-            withUnsafeBytes(of: &x) { data.append(contentsOf: $0) }
-        }
-        put("RIFF"); put32(UInt32(36 + dataSize)); put("WAVE")
-        put("fmt "); put32(16); put16(1); put16(UInt16(channels)); put32(UInt32(sampleRate))
-        put32(UInt32(sampleRate * channels * bits / 8)); put16(UInt16(channels * bits / 8)); put16(UInt16(bits))
-        put("data"); put32(UInt32(dataSize))
-        data.append(Data(count: dataSize))
-        return data
     }
 
     // MARK: Location
@@ -452,7 +362,7 @@ final class BackgroundKeeper: NSObject, CLLocationManagerDelegate {
                 DispatchQueue.main.async {
                     var reply = self.state
                     reply["error"] = "Location permission is denied"
-                    reply["message"] = "Location permission is denied. Allow location for DeepSeek Agent in the Settings app, or choose silent audio."
+                    reply["message"] = "Location permission is denied. Allow location for DeepSeek Agent in the Settings app."
                     completion(reply)
                 }
             }

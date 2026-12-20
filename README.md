@@ -20,7 +20,7 @@ Credit to Claude and Freebuff. The Linux shell is based on [iSH](https://github.
 - **In-app updates.** Open ⚙ Settings → **Update** to check the latest GitHub release, read the notes, download the `.ipa`, and hand it to a sideloader or share sheet. Updates never delete workspace files.
 - **Keep screen awake.** Open ⚙ Settings and turn **Keep screen awake** on. It is on by default and turns off when the app is backgrounded.
 - **AltStore source.** Use `https://raw.githubusercontent.com/tbhidkwhy379/deepseek-ios-agent/main/source.json`.
-- **Background modes.** In ⚙ Settings, choose **Run in background**: **Off**, **Silent audio** or **Location**. Both audio and location keep the app awake when you leave it.
+- **Background mode.** In ⚙ Settings, choose **Run in background**: **Off** or **Location**. Location keeps the app awake when you leave it. Silent audio is removed.
 - **Background recovery.** When the app goes to the background, the embedded iSH runtime saves its listening sockets, and the bridge reopens them when the app returns. `da_bridge.py` also guards broken connections and restarts its listener if it fails. The app checks the bridge when it returns to the foreground and recovers it automatically.
 - **Custom app icon.** Upload your own image to change the app icon.
 

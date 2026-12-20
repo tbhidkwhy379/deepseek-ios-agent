@@ -97,7 +97,7 @@
     };
     const min = num(s.delayMinS, 0, 120, SET_DEFAULTS.delayMinS);
     const max = Math.max(min, num(s.delayMaxS, 0, 120, SET_DEFAULTS.delayMaxS));
-    const backgroundMode = ["off", "audio", "location"].includes(s.backgroundMode) ? s.backgroundMode : "off";
+    const backgroundMode = ["off", "location"].includes(s.backgroundMode) ? s.backgroundMode : "off";
     const keepScreenAwake = s.keepScreenAwake !== false;
     return {
       enabled: s.enabled !== false,
@@ -128,7 +128,7 @@
   // True when the app was told to stay awake in the background. The agent then
   // keeps working while the app is hidden instead of pausing.
   function keepAwake() {
-    return SET.backgroundMode === "audio" || SET.backgroundMode === "location";
+    return SET.backgroundMode === "location";
   }
 
   // ── Reply end marker ──────────────────────────────────────────────────────
@@ -153,7 +153,7 @@
   }
 
   // ── Native app settings (background mode) ───────────────────────────────
-  const BG_LABELS = { off: "Off", audio: "Silent audio", location: "Location" };
+  const BG_LABELS = { off: "Off", location: "Location" };
   function nativeHandler() {
     return window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.daNative;
   }
@@ -281,11 +281,10 @@
             <label>Run in background
               <select id="da-set-background">
                 <option value="off">Off</option>
-                <option value="audio">Silent audio</option>
                 <option value="location">Location</option>
               </select>
             </label>
-            <div id="da-bg-note">Silent audio plays a quiet loop. Location uses the phone's location and shows a blue arrow. Both keep the agent running when you leave the app.</div>
+            <div id="da-bg-note">Location uses the phone's location and shows a blue arrow. It keeps the agent running when you leave the app.</div>
             <label>GitHub access token (optional)
               <input type="password" id="da-set-token" placeholder="ghp_… or github_pat_…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
             </label>
