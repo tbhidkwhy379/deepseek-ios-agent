@@ -38,6 +38,14 @@ void da_ish_set_exit_handler(void (^handler)(int code));
 /// True after the kernel booted and until the init process exits.
 BOOL da_ish_is_running(void);
 
+/// Call when the app goes to the background. iSH saves its listening sockets
+/// (such as the da_bridge.py server) before iOS closes them.
+void da_ish_on_suspend(void);
+
+/// Call when the app comes back to the foreground. iSH reopens the listening
+/// sockets and wakes the threads that were waiting on them.
+void da_ish_on_resume(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -15,6 +15,7 @@
 import Foundation
 import Combine
 import Security
+import UIKit
 
 // ---------------------------------------------------------------------------
 //  GitHub token storage (iOS Keychain)
@@ -105,6 +106,10 @@ final class LinuxRuntimeManager: ObservableObject {
     private let maxLogCharacters = 48_000
     private var started = false
     private var healthPollsLeft = 0
+    private var observers: [NSObjectProtocol] = []
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var wasInBackground = false
+    private var socketsSaved = false
 
     private init() {
         da_ish_set_log_handler { [weak self] text in
@@ -116,6 +121,130 @@ final class LinuxRuntimeManager: ObservableObject {
             self.state = .failed("Linux stopped with code \(code). Reopen the app to try again.")
             self.appendLog("\n[linux] The guest stopped. Reopen the app to start it again.\n")
         }
+        // iOS removes the app's listening sockets when it suspends. iSH can
+        // save and reopen them, but the embedded host must tell it when the
+        // app goes to the background and comes back.
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                                        object: nil, queue: .main) { [weak self] _ in
+            self?.appDidEnterBackground()
+        })
+        observers.append(nc.addObserver(forName: UIApplication.willEnterForegroundNotification,
+                                        object: nil, queue: .main) { [weak self] _ in
+            self?.appDidReturnToForeground()
+        })
+    }
+
+    // MARK: - Background / foreground lifecycle
+
+    private func appDidEnterBackground() {
+        wasInBackground = true
+        // With silent audio or location on, iOS keeps the app (and its sockets)
+        // alive, so there is nothing to save or reopen.
+        let mode = UserDefaults.standard.string(forKey: "daBackgroundMode") ?? "off"
+        if mode == "off" && da_ish_is_running() {
+            da_ish_on_suspend()
+            socketsSaved = true
+        }
+        endBackgroundTask()
+        // Ask iOS for a little extra time so a command in progress can finish
+        // and close its connection cleanly.
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "DeepSeekAgentBridge") { [weak self] in
+            self?.endBackgroundTask()
+        }
+        appendLog("[linux] App in background. Bridge sockets saved.\n")
+    }
+
+    private func appDidReturnToForeground() {
+        guard wasInBackground else { return }
+        wasInBackground = false
+        if socketsSaved {
+            da_ish_on_resume()
+            socketsSaved = false
+        }
+        endBackgroundTask()
+        appendLog("[linux] App is back. Checking the bridge…\n")
+        recoverBridge { _ in }
+    }
+
+    private func endBackgroundTask() {
+        if backgroundTask != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTask)
+            backgroundTask = .invalid
+        }
+    }
+
+    /// Checks the embedded bridge and tries to recover it after backgrounding.
+    func recoverBridge(completion: @escaping ([String: Any]) -> Void) {
+        probeHealth { [weak self] ok in
+            guard let self = self else { return }
+            if ok {
+                DispatchQueue.main.async {
+                    self.markBridgeReadyIfNeeded("Bridge is ready again on 127.0.0.1:8765.")
+                    completion(["ok": true, "state": self.state.label, "log": self.log])
+                }
+                return
+            }
+            self.retryRecover(attemptsLeft: 4, completion: completion)
+        }
+    }
+
+    private func retryRecover(attemptsLeft: Int, completion: @escaping ([String: Any]) -> Void) {
+        guard attemptsLeft > 0 else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if da_ish_is_running() {
+                    da_ish_on_resume()
+                }
+                completion(["ok": false, "state": self.state.label, "log": self.log])
+            }
+            return
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let self = self else { return }
+            if da_ish_is_running() {
+                da_ish_on_resume()
+            }
+            self.probeHealth { ok in
+                if ok {
+                    DispatchQueue.main.async {
+                        self.markBridgeReadyIfNeeded("Bridge recovered on 127.0.0.1:8765.")
+                        completion(["ok": true, "state": self.state.label, "log": self.log])
+                    }
+                } else {
+                    self.retryRecover(attemptsLeft: attemptsLeft - 1, completion: completion)
+                }
+            }
+        }
+    }
+
+    private func markBridgeReadyIfNeeded(_ message: String) {
+        guard da_ish_is_running() else { return }
+        if state != .ready {
+            state = .ready
+            appendLogOnMain("[linux] \(message)\n")
+            pushSavedToken()
+        }
+    }
+
+    private func probeHealth(completion: @escaping (Bool) -> Void) {
+        guard let url = URL(string: BRIDGE_URL + "/health") else {
+            completion(false)
+            return
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 1.5
+        request.setValue("1", forHTTPHeaderField: "X-DA-Agent")
+        URLSession.shared.dataTask(with: request) { data, _, error in
+            if error == nil, let data = data,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               (json["ok"] as? Bool) == true {
+                completion(true)
+            } else {
+                completion(false)
+            }
+        }.resume()
     }
 
     /// Host folder shared with the Linux guest at /workspace and with Files.

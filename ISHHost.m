@@ -31,6 +31,7 @@
 #include "fs/real.h"
 #include "fs/devices.h"
 #include "fs/tty.h"
+#include "fs/sockrestart.h"
 
 // Symbols provided by the iSH kernel (libish.a).
 extern const char *sock_tmp_prefix;
@@ -59,6 +60,24 @@ const char *da_ish_last_error(void) {
 
 BOOL da_ish_is_running(void) {
     return da_running;
+}
+
+static volatile BOOL da_suspended = NO;
+
+void da_ish_on_suspend(void) {
+    if (!da_running || da_suspended) {
+        return;
+    }
+    da_suspended = YES;
+    sockrestart_on_suspend();
+}
+
+void da_ish_on_resume(void) {
+    if (!da_running || !da_suspended) {
+        return;
+    }
+    sockrestart_on_resume();
+    da_suspended = NO;
 }
 
 /// Stores a copy of the handler block.

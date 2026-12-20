@@ -530,6 +530,11 @@ final class NativeHandler: NSObject, WKScriptMessageHandlerWithReply {
                 }
             case "runtimeStatus":
                 replyHandler(LinuxRuntimeManager.shared.status(), nil)
+            case "recoverRuntime":
+                LinuxRuntimeManager.shared.start()
+                LinuxRuntimeManager.shared.recoverBridge { reply in
+                    DispatchQueue.main.async { replyHandler(reply, nil) }
+                }
             case "getAntiDim":
                 replyHandler(["enabled": AntiDimKeeper.shared.isEnabled], nil)
             case "setAntiDim":

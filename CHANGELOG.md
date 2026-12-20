@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.8 - 2026-12-20
+
+### Added
+- **Start** now starts the embedded runtime and agent session without sending a prompt.
+- **Send Prompt** / **Resend Prompt** button to send the system prompt again at any time when idle.
+- `/pip <package...>` handler that waits for `pip install` completion.
+
+### Fixed
+- Embedded iSH Linux server crash when the app is backgrounded while online: iSH now saves and reopens the bridge listening socket on background/foreground, `da_bridge.py` guards broken connections and restarts its listener, and the app checks and recovers the bridge on return.
+
 ## 1.1.0 - 2026-12-19
 
 ### Added
@@ -24,7 +34,6 @@
 
 ## Older releases (archived notes)
 
-- v1.0.8 (2026-12-18): Unsigned IPA for SideStore and full source code.
 - v1.0.7 (2026-12-18): Unsigned IPA for SideStore and full source code.
 - v1.0.6 (2026-12-18): Unsigned IPA for SideStore and full source code.
 - v1.0.5 (2026-12-18): Unsigned IPA for SideStore and full source code.

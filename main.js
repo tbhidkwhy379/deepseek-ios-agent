@@ -6,7 +6,8 @@
 //  in that order), so DA, DAParse and DAProvider already exist here.
 //
 //  What happens, in plain words:
-//   1. You tap "Start". The agent sends the system prompt to DeepSeek.
+//   1. You tap "Start" to start the runtime and session. Tap "Send Prompt" to
+//      send the system prompt to DeepSeek (tap it again to resend the prompt).
 //   2. You type a task. The agent watches DeepSeek's reply.
 //   3. When the reply contains a ###DA### block (e.g. /linux ls -la) the agent
 //      sends it to da_bridge.py, gets [EXIT_CODE]/[STDOUT]/[STDERR] back and
@@ -48,8 +49,9 @@
 
   // ── Agent state ───────────────────────────────────────────────────────────
   const A = {
-    started: false,      // a session (system prompt sent) exists in this chat
-    starting: false,     // sending the system prompt
+    started: false,      // the agent session is active in this chat
+    promptSent: false,   // the system prompt was sent to DeepSeek in this chat
+    starting: false,     // starting the session or sending the prompt
     running: false,      // the command loop is active
     stop: false,         // user pressed Stop
     stopping: false,
@@ -193,7 +195,7 @@
   //  UI PANEL  (small floating box, top-right)
   // ════════════════════════════════════════════════════════════════════════
   const ui = (() => {
-    let root, pill, box, statusEl, countEl, msgEl, btnStart, btnStop, btnCompact, msgTimer = null;
+    let root, pill, box, statusEl, countEl, msgEl, btnStart, btnPrompt, btnStop, btnCompact, msgTimer = null;
     let clampPos = () => {}, savePos = () => {};
 
     function css() {
@@ -259,6 +261,7 @@
           <div id="da-count"></div>
           <div id="da-btns">
             <button id="da-start" class="da-go">Start</button>
+            <button id="da-send-prompt">Send Prompt</button>
             <button id="da-stop" class="da-stop" disabled>Stop</button>
             <button id="da-compact">Compact</button>
             <button id="da-health">Bridge?</button>
@@ -322,6 +325,7 @@
       statusEl = root.querySelector("#da-status"); countEl = root.querySelector("#da-count");
       msgEl = root.querySelector("#da-msg");
       btnStart = root.querySelector("#da-start"); btnStop = root.querySelector("#da-stop");
+      btnPrompt = root.querySelector("#da-send-prompt");
       btnCompact = root.querySelector("#da-compact");
       const setBtn = root.querySelector("#da-set-btn");
       const setPanel = root.querySelector("#da-settings");
@@ -736,7 +740,8 @@
       });
       window.addEventListener("resize", clampPos);
       window.addEventListener("orientationchange", () => setTimeout(clampPos, 250));
-      btnStart.addEventListener("click", () => startSession());
+      btnStart.addEventListener("click", () => initSession());
+      btnPrompt.addEventListener("click", () => sendPrompt());
       btnStop.addEventListener("click", () => stopLoop());
       btnCompact.addEventListener("click", () => manualCompact());
       root.querySelector("#da-health").addEventListener("click", async () => {
@@ -774,6 +779,8 @@
       countEl.textContent = `Tool runs: ${A.turns}/${CFG.COMPACT_AFTER_TURNS} · New chats: ${A.compactCount}`;
       const busy = A.running || A.starting || A.compacting;
       btnStart.disabled = busy || !SET.enabled;
+      btnPrompt.disabled = busy || !SET.enabled;
+      btnPrompt.textContent = A.promptSent ? "Resend Prompt" : "Send Prompt";
       btnStop.disabled = !(A.running || A.starting) || A.stopping;
       btnCompact.disabled = !A.started || A.starting || A.compacting || !SET.enabled;
       pill.textContent = !SET.enabled ? "🤖 Off" : (A.running ? "🤖 Working…" : (A.started ? "🤖 Ready" : "🤖 Agent"));
@@ -1425,9 +1432,58 @@
   }
 
   // ════════════════════════════════════════════════════════════════════════
-  //  STARTING A SESSION
+  //  STARTING A SESSION (no prompt) AND SENDING / RESENDING THE PROMPT
   // ════════════════════════════════════════════════════════════════════════
-  async function startSession(carry) {
+  // Checks the embedded Linux bridge and DeepSeek composer, then marks the
+  // session active. It does NOT send the system prompt to DeepSeek.
+  async function ensureBridge() {
+    let h = await bridgeHealth();
+    if (!h.ok && nativeHandler()) {
+      // Ask the app to reopen the iSH sockets and probe the bridge again.
+      const rec = await nativeCall({ action: "recoverRuntime" });
+      if (rec && rec.ok) h = { ok: true, info: { mode: "ish" } };
+      else h = await bridgeHealth();
+    }
+    return h;
+  }
+
+  async function initSession() {
+    if (A.running || A.starting || A.compacting) return;
+    if (!SET.enabled) { ui.toast("Agent is off. Turn it on in ⚙ Settings."); return; }
+    A.starting = true; A.stop = false;
+    setStatus("Starting the runtime…");
+    try {
+      const h = await ensureBridge();
+      if (!h.ok) {
+        ui.banner("err", "Bridge not reachable",
+          "The embedded Alpine Linux runtime is not ready, and the in-app Python bridge did not start: " + (h.error || "unknown error") +
+          "\nOpen ⚙ Settings and tap Runtime log to see the Linux boot messages, then tap Start again.");
+        return;
+      }
+      if (h.info.mode === "in-app") {
+        ui.toast("Using the in-app Python fallback (only /py). The embedded Alpine Linux runtime is still starting. Open ⚙ → Runtime log to see its progress.");
+      }
+      setStatus("Checking DeepSeek mode…");
+      const mode = await P.ensureComposerReady("startup");
+      if (!mode || !mode.ready) {
+        ui.banner("warn", "DeepSeek mode not ready", (mode && mode.detail) || "Open a new chat or reload the page, then tap Start.");
+        return;
+      }
+      A.started = true;
+      rememberStartedKey();
+      setStatus("Ready - type your task");
+      ui.toast("Agent started. Type your task, or tap Send Prompt to give DeepSeek its instructions.");
+    } catch (e) {
+      ui.banner("warn", "Start failed", String((e && e.message) || e));
+    } finally {
+      A.starting = false;
+      ui.refresh();
+    }
+  }
+
+  // Sends the system prompt (and carried-over summary, if any) to DeepSeek.
+  // Use it from the Send Prompt / Resend Prompt button at any time when idle.
+  async function sendPrompt(carry) {
     if (A.running || A.starting || A.compacting) return;
     if (!SET.enabled) { ui.toast("Agent is off. Turn it on in ⚙ Settings."); return; }
     A.starting = true; A.stop = false;
@@ -1442,11 +1498,11 @@
           ui.toast("Using the saved summary from your previous chat.");
         }
       }
-      const h = await bridgeHealth();
+      const h = await ensureBridge();
       if (!h.ok) {
         ui.banner("err", "Bridge not reachable",
           "The embedded Alpine Linux runtime is not ready, and the in-app Python bridge did not start: " + (h.error || "unknown error") +
-          "\nOpen ⚙ Settings and tap Runtime log to see the Linux boot messages, then tap Start again.");
+          "\nOpen ⚙ Settings and tap Runtime log to see the Linux boot messages, then tap Send Prompt again.");
         return;
       }
       if (h.info.mode === "in-app") {
@@ -1454,7 +1510,7 @@
       }
       const mode = await P.ensureComposerReady("startup");
       if (!mode || !mode.ready) {
-        ui.banner("warn", "DeepSeek mode not ready", (mode && mode.detail) || "Open a new chat or reload the page, then tap Start.");
+        ui.banner("warn", "DeepSeek mode not ready", (mode && mode.detail) || "Open a new chat or reload the page, then tap Send Prompt.");
         return;
       }
       setStatus("Sending instructions…");
@@ -1462,11 +1518,12 @@
       if (!A.lastSendOk) return;
       lsDel(LS_PENDING);
       A.started = true;
+      A.promptSent = true;
       rememberStartedKey();
       A.starting = false;
       agentLoop(base);                    // waits for the "Ready." reply (or first command)
     } catch (e) {
-      ui.banner("warn", "Start failed", String((e && e.message) || e));
+      ui.banner("warn", "Send Prompt failed", String((e && e.message) || e));
     } finally {
       A.starting = false;
       ui.refresh();
@@ -1509,11 +1566,14 @@
         const prev = A.lastKey; A.lastKey = key;
         if (!busy) {
           // A brand-new chat just received its id: it is the SAME chat, keep going.
-          if (!(prev === "" && key !== "" && A.started)) A.started = key ? new Set(lsGet(LS_STARTED, [])).has(key) : false;
+          if (!(prev === "" && key !== "" && A.started)) {
+            A.started = key ? new Set(lsGet(LS_STARTED, [])).has(key) : false;
+            A.promptSent = A.started;
+          }
         }
       }
       if (A.started && key) rememberStartedKey();
-      if (!busy) setStatus(!SET.enabled ? "Idle - agent off" : (A.started ? "Ready - type your task" : "Idle - tap Start"));
+      if (!busy) setStatus(!SET.enabled ? "Idle - agent off" : (A.started ? (A.promptSent ? "Ready - type your task" : "Ready - tap Send Prompt") : "Idle - tap Start"));
     } catch {}
   }
 
@@ -1523,7 +1583,7 @@
   P.installSendHooks({
     isBlocked: () => A.running || A.starting || A.injecting || A.compacting,
     isStarted: () => A.started && SET.enabled,
-    onBlockedAttempt: () => ui.toast("Tap “Start” in the 🤖 panel first to switch the agent on in this chat."),
+    onBlockedAttempt: () => ui.toast("Tap Start or Send Prompt in the 🤖 panel first to switch the agent on in this chat."),
     onUserMessage: (base) => {
       // Keep the user's own words for the carry-over summary.
       const txt = (P.editorText() || "").trim();
@@ -1545,7 +1605,7 @@
     setInterval(syncSession, 1500);
     setTimeout(resumeAfterReload, 1500);
     // Handy for debugging from a desktop console.
-    window.__daAgent = { A, startSession, stopLoop, manualCompact, bridgeCall, diag: () => _diag };
+    window.__daAgent = { A, initSession, sendPrompt, stopLoop, manualCompact, bridgeCall, diag: () => _diag };
     diag("agent.loaded", { compactAfter: CFG.COMPACT_AFTER_TURNS });
   }
   boot();

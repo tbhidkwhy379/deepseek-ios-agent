@@ -44,6 +44,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # ----------------------------------------------------------------------------
@@ -670,6 +671,15 @@ class BridgeHTTPServer(ThreadingHTTPServer):
     embedded iSH that lookup can stall, so use the bind address as the name.
     """
 
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 16
+
+    def handle_error(self, request, client_address):
+        # A client can vanish when iOS suspends the app. Keep the server alive
+        # and log one short line instead of a full traceback.
+        print("[bridge] client connection dropped", flush=True)
+
     def server_bind(self):
         import socketserver
         socketserver.TCPServer.server_bind(self)
@@ -706,12 +716,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, status, body, ctype="text/plain; charset=utf-8"):
         data = body.encode("utf-8") if isinstance(body, str) else body
-        self.send_response(status)
-        self._cors()
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        # The connection can die when iOS suspends the app. Never let a broken
+        # pipe stop the HTTP handler thread or print a traceback storm.
+        self.close_connection = True
+        try:
+            self.send_response(status)
+            self._cors()
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
 
     # -- routes -----------------------------------------------------------
     def do_OPTIONS(self):                    # browser "preflight"
@@ -745,7 +762,10 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         try:
             length = int(self.headers.get("Content-Length") or 0)
-            payload = json.loads(self.rfile.read(length) or b"{}")
+            raw = self.rfile.read(length) or b"{}"
+            payload = json.loads(raw)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            return
         except (ValueError, json.JSONDecodeError):
             return self._send(400, "bad json")
 
@@ -915,10 +935,27 @@ def main():
     print(f"   github    : {'token found' if read_token() else 'no token (pushing will fail)'}")
     print(" Press Ctrl+C to stop.")
     print("=" * 60, flush=True)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\n[bridge] stopped.")
+    while True:
+        try:
+            server.serve_forever(poll_interval=0.5)
+            break
+        except KeyboardInterrupt:
+            print("\n[bridge] stopped.")
+            break
+        except Exception as exc:                              # noqa: BLE001
+            # iOS may close the listening socket when the app is suspended.
+            # Recreate the listener and keep the bridge alive.
+            print(f"[bridge] server error: {exc}; restarting listener…", flush=True)
+            try:
+                server.server_close()
+            except Exception:                                 # noqa: BLE001
+                pass
+            time.sleep(0.5)
+            try:
+                server = BridgeHTTPServer((HOST, PORT), Handler)
+            except OSError as bind_exc:
+                print(f"[bridge] listener restart failed: {bind_exc}", flush=True)
+                time.sleep(2)
 
 
 GIT_IDENTITY_FALLBACK = False
