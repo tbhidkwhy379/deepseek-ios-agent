@@ -8,7 +8,7 @@ Credit to Claude and Freebuff. The Linux shell is based on [iSH](https://github.
 
 - **Embedded Alpine Linux terminal.** No separate iSH app is needed. The app boots the iSH Linux kernel inside itself, installs packages on first start, and runs `da_bridge.py` inside Alpine on `127.0.0.1:8765`.
 - **Tools that work out of the box.** `git`, `node`, `npm`, `python3`, and `pip`/`pip3`. On first start the app runs `apk update && apk add --no-cache git nodejs npm python3 py3-pip ca-certificates curl github-cli`.
-- **Working pip.** The rootfs sets `break-system-packages = true` in `/etc/pip.conf` and links `pip` to `pip3` if it is missing. `ca-certificates` and DNS (`/etc/resolv.conf`) are set up so HTTPS works for `pip install`, `npm`, and `git clone`. For compiled pip packages, run `apk add build-base python3-dev` in a `/linux` command.
+- **Working pip.** The rootfs sets `break-system-packages = true` in `/etc/pip.conf` and links `pip` to `pip3` if it is missing. `ca-certificates` and DNS (`/etc/resolv.conf`) are set up so HTTPS works for `pip install`, `npm`, and `git clone`. Use `/pip <package...>` to install Python packages and wait for the result. For compiled pip packages, run `apk add build-base python3-dev` in a `/linux` command.
 - **Shared workspace.** The guest's `/workspace` is the app's `Documents/workspace` folder. The Files app, the Linux shell, `da_bridge.py`, the agent's `/file` attachments and **Clear all files** all use that same folder.
 - **Runtime log.** Open ⚙ Settings and tap **Runtime log** to watch Linux boot output and first-start package installation live.
 - **GitHub access token.** Paste a token in ⚙ Settings. It is stored in the iOS Keychain and sent only to the local bridge for `/github` (`git push`, `gh`). The bridge hides it from command output and never shows it to the AI. Use a token with `repo` access, plus `workflow` if the agent edits workflow files, or a fine-grained token for the repositories you want.
@@ -94,6 +94,7 @@ apk add github-cli              # gh command
 | `/wait <seconds>` | Waits 1-300 seconds, then returns `Wait finished (<N>s)`. |
 | `/download <url> [path]` | Downloads one http(s) file into `/workspace` and waits. |
 | `/install <package...>` | Runs `apk add --no-cache` and waits for completion. |
+| `/pip <package...>` | Runs `pip install` for Python packages (and `-r requirements.txt`) and waits for completion. |
 ## Disclaimer & Terms of Service
 
 This project is an independent, non-commercial tool provided for educational and personal use only. Users are responsible for complying with DeepSeek's Terms of Service and applicable usage policies. Automated interaction with consumer web interfaces may result in rate limiting, CAPTCHAs, or account restrictions—if you run heavy or continuous agent workflows, toggle on **API Fallback Mode** and use an official API key.

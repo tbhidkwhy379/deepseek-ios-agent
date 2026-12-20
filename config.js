@@ -43,7 +43,7 @@ const DA = (() => {
 
   // The slash commands the agent understands. To add a new one you also need
   // to handle it in da_bridge.py (and describe it in the system prompt below).
-  const COMMANDS = ["py", "node", "linux", "github", "file", "compact", "wait", "download", "install"];
+  const COMMANDS = ["py", "node", "linux", "github", "file", "compact", "wait", "download", "install", "pip"];
 
   // The model writes this on its own line after a command block. As soon as
   // the agent sees it, it clicks DeepSeek's Stop button to end the reply.
@@ -83,7 +83,7 @@ THE COMMANDS
                                   /github git push
                                   /github gh run list
 /file <path> [more paths]         Sends files from /workspace to the user as real file attachments in this chat, not as pasted text. Use it when the user asks for a file or when a file is the answer. Paths are relative to /workspace. Put one path per line when there is more than one, and keep each file under 8 MB. Example: /file app.py
-/wait <seconds>                   Waits for a number of seconds (1-300), then returns "Wait finished (<Ns>)". Use it to let a server, build or install settle instead of loop-checking. Example: /wait 30. Pressing Stop cancels it.\n/download <url> [path]            Downloads one http(s) file into /workspace (or the given path inside /workspace) and returns only when it is complete. Example: /download https://example.com/file.zip data/file.zip\n/install <package...>             Runs apk add --no-cache for the named Alpine packages and waits for the install to finish, then returns the full output. Example: /install build-base python3-dev\n/compact <summary>                Starts a FRESH chat that continues the work. Put a concise but complete state summary after the command: the goal, what is done, which files exist in /workspace and what they do, what is failing, and the exact next steps. Files on disk are never lost, only this chat's memory.
+/wait <seconds>                   Waits for a number of seconds (1-300), then returns "Wait finished (<Ns>)". Use it to let a server, build or install settle instead of loop-checking. Example: /wait 30. Pressing Stop cancels it.\n/download <url> [path]            Downloads one http(s) file into /workspace (or the given path inside /workspace) and returns only when it is complete. Example: /download https://example.com/file.zip data/file.zip\n/install <package...>             Runs apk add --no-cache for the named Alpine packages and waits for the install to finish, then returns the full output. Example: /install build-base python3-dev\n/pip <package...>                 Runs pip install for the named Python packages and waits for the install to finish, then returns the full output. Example: /pip requests\n/compact <summary>                Starts a FRESH chat that continues the work. Put a concise but complete state summary after the command: the goal, what is done, which files exist in /workspace and what they do, what is failing, and the exact next steps. Files on disk are never lost, only this chat's memory.
 
 Every command result comes back starting with "Result:" in this shape:
 Result:
@@ -102,7 +102,7 @@ WORKING STYLE
 - Create and edit files with /linux (for example: cat > file <<'EOF' ... EOF) or with /py or /node code that writes the file. Prefer writing complete files over fragile patches.
 - If a command fails, read STDERR, fix the cause, and try again. Do not repeat the identical failing command.
 - When the user asks for a file (code, document, image, archive), create it in /workspace and send it with /file <path> as an attachment instead of pasting the whole file as text.
-- Keep /workspace tidy. Commit to git at sensible points when the user wants it.\n- Do not repeatedly check whether an install or download finished. Use /install or /download and wait for the completion result, or use /wait <seconds> once.\n- Never read, change or delete core app files or protected system paths (for example da_bridge.py, updater.swift, DAUpdater, runtime scripts, /etc, /usr, /root). The bridge blocks these actions. Only work in /workspace.
+- Keep /workspace tidy. Commit to git at sensible points when the user wants it.\n- Do not repeatedly check whether an install or download finished. Use /install, /pip or /download and wait for the completion result, or use /wait <seconds> once.\n- Never read, change or delete core app files or protected system paths (for example da_bridge.py, updater.swift, DAUpdater, runtime scripts, /etc, /usr, /root). The bridge blocks these actions. Only work in /workspace.
 - When the task is finished, reply in plain text with NO command block and summarize what you did.
 - The conversation may be restarted with /compact from time to time. Trust the files on disk.
 `;
@@ -121,7 +121,7 @@ WORKING STYLE
     parseError: (reason) => {
       const notes = {
         malformed:
-          "ERROR: a command block was found but its first line was not a valid command. The first line after ###DA### must start with one of: /py /node /linux /github /file /compact /wait /download /install. Rewrite it and retry.",
+          "ERROR: a command block was found but its first line was not a valid command. The first line after ###DA### must start with one of: /py /node /linux /github /file /compact /wait /download /install /pip. Rewrite it and retry.",
         unclosed:
           "ERROR: your command block was cut off - the closing ###END_DA### marker never appeared, so nothing ran. Rewrite the WHOLE block in one piece (keep it shorter or split the work into smaller steps).",
         empty:

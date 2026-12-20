@@ -6,6 +6,7 @@
 - `/wait <seconds>` command with cancellation support.
 - `/download <url> [path]` handler that waits for completion.
 - `/install <package...>` handler that waits for `apk add` completion.
+- `/pip <package...>` handler that waits for `pip install` completion.
 - Anti-dim toggle that keeps the screen awake while the app is open.
 - In-app updater with release notes, progress bar, hot updates, and sideloader handoff.
 - `source.json` for AltStore, SideStore, and LiveContainer.

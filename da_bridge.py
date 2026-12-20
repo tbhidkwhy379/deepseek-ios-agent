@@ -551,6 +551,59 @@ def cmd_install(arg, timeout_s):
     return run_process(["apk", "add", "--no-cache"] + packages, WORKSPACE, base_env(), timeout_s)
 
 
+def cmd_pip(arg, timeout_s):
+    """Runs pip install for <package...> and waits for completion."""
+    if EMBEDDED:
+        return error_result("/pip needs da_bridge.py running in the iSH app (not the in-app Python bridge).", 127)
+    try:
+        parts = shlex.split(arg or "")
+    except ValueError as exc:
+        return error_result(f"could not read the /pip arguments (check your quotes): {exc}", 2)
+    if parts and parts[0] == "install":
+        parts = parts[1:]
+    if not parts:
+        return error_result("/pip needs one or more package names, for example: /pip requests", 2)
+    pip = shutil.which("pip3") or shutil.which("pip")
+    if not pip:
+        return error_result("pip is not installed. Install it with: /install py3-pip", 127)
+    packages = []
+    i = 0
+    while i < len(parts):
+        token = parts[i]
+        if token in ("-U", "--upgrade"):
+            packages.append(token)
+        elif token in ("-r", "--requirement"):
+            if i + 1 >= len(parts):
+                return error_result(f"{token} needs a requirements file, for example: /pip -r requirements.txt", 2)
+            i += 1
+            req = parts[i]
+            blocked = protection_error(req)
+            if blocked:
+                return error_result(blocked, 126)
+            root = os.path.realpath(WORKSPACE)
+            req_path = req if os.path.isabs(req) else os.path.join(root, req)
+            real = os.path.realpath(req_path)
+            try:
+                inside = os.path.commonpath([root, real]) == root
+            except ValueError:
+                inside = False
+            if not inside:
+                return error_result(f"requirements file is outside the workspace: {req}", 126)
+            if not os.path.isfile(real):
+                return error_result(f"requirements file not found: {req} (looked in {WORKSPACE})", 2)
+            packages.extend([token, real])
+        elif token.startswith("-") or not re.match(
+                r"^[A-Za-z0-9][A-Za-z0-9._+-]*(\[[A-Za-z0-9,._-]+\])?((==|>=|<=|~=|!=|>|<)[A-Za-z0-9.*+!_-]+)?$",
+                token):
+            return error_result(f"invalid package name: {token}", 2)
+        else:
+            packages.append(token)
+        i += 1
+    env = base_env()
+    env["PIP_BREAK_SYSTEM_PACKAGES"] = "1"
+    return run_process([pip, "install", "--no-cache-dir"] + packages, WORKSPACE, env, timeout_s)
+
+
 def run_command(cmd, arg, timeout_s):
     cmd = (cmd or "").lower().strip().lstrip("/")
     arg = arg or ""
@@ -560,6 +613,8 @@ def run_command(cmd, arg, timeout_s):
         return cmd_download(arg, timeout_s)
     if cmd == "install":
         return cmd_install(arg, timeout_s)
+    if cmd == "pip":
+        return cmd_pip(arg, timeout_s)
     blocked = protection_error(arg)
     if blocked:
         return error_result(blocked, 126)
@@ -570,7 +625,7 @@ def run_command(cmd, arg, timeout_s):
             f"/{cmd} is not available in the in-app Python bridge. Only /py and /wait work here. "
             "Use /py to read and write files in the workspace, for example: "
             "/py open('notes.txt', 'w').write('hello') or /py script.py. "
-            "/linux, /node, /github, /download and /install need da_bridge.py running in the iSH app.", 127)
+            "/linux, /node, /github, /download, /install and /pip need da_bridge.py running in the iSH app.", 127)
     if cmd == "py":
         return cmd_script("python3", (".py",), arg, timeout_s)
     if cmd == "node":
@@ -579,7 +634,7 @@ def run_command(cmd, arg, timeout_s):
         return cmd_linux(arg, timeout_s)
     if cmd == "github":
         return cmd_github(arg, timeout_s)
-    return error_result(f"unknown command /{cmd}. Valid: /py /node /linux /github /file /compact /wait /download /install", 2)
+    return error_result(f"unknown command /{cmd}. Valid: /py /node /linux /github /file /compact /wait /download /install /pip", 2)
 
 # ----------------------------------------------------------------------------
 #  HTTP server
