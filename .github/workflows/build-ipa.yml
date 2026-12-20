@@ -239,7 +239,6 @@ jobs:
           esac
           TAG="v$VERSION"
           IPA_UNSIGNED="DeepSeekAgent-$VERSION.ipa"
-          IPA_SIGNED="DeepSeekAgent-$VERSION-signed.ipa"
           SOURCE="deepseek-ios-agent-$VERSION-source.zip"
           export IPA_SIZE="$(stat -c%s DeepSeekAgent.ipa)"
           python3 scripts/generate_update_manifest.py "$VERSION"
@@ -260,20 +259,15 @@ jobs:
               git push origin HEAD:main
             fi
           cp DeepSeekAgent.ipa "$IPA_UNSIGNED"
-          if [ -f DeepSeekAgent-signed.ipa ]; then cp DeepSeekAgent-signed.ipa "$IPA_SIGNED"; fi
           git archive --format=zip --prefix="deepseek-ios-agent-$VERSION/" -o "$SOURCE" HEAD
           NOTES="Version $VERSION. Fix background crash in the embedded iSH Linux server: save and reopen bridge sockets on background and foreground, guard broken connections, and recover the bridge on return. Start the agent without sending a prompt, and use Send Prompt or Resend Prompt to send the system prompt again. Includes /pip for Python packages and /install, /download, /wait commands."
+          # Only the unsigned IPA and the source zip go to the release.
+          # The signed IPA stays in the workflow artifacts and is never published.
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$IPA_UNSIGNED" ${IPA_SIGNED:+$IPA_SIGNED} "$SOURCE" --clobber
+            gh release upload "$TAG" "$IPA_UNSIGNED" "$SOURCE" --clobber
           else
-            if [ -f "$IPA_SIGNED" ]; then
-              gh release create "$TAG" "$IPA_UNSIGNED" "$IPA_SIGNED" "$SOURCE" \
-                --target "$GITHUB_SHA" --title "Version $VERSION" --latest \
-                --notes "$NOTES"
-            else
-              gh release create "$TAG" "$IPA_UNSIGNED" "$SOURCE" \
-                --target "$GITHUB_SHA" --title "Version $VERSION" --latest \
-                --notes "$NOTES"
-            fi
+            gh release create "$TAG" "$IPA_UNSIGNED" "$SOURCE" \
+              --target "$GITHUB_SHA" --title "Version $VERSION" --latest \
+              --notes "$NOTES"
           fi
           echo "source.json and update_manifest.json committed above"
