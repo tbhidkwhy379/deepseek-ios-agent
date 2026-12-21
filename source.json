@@ -15,6 +15,13 @@
       "tintColor": "0A84FF",
       "versions": [
         {
+          "version": "1.0.9",
+          "date": "2026-12-21",
+          "localizedDescription": "Version 1.0.9. Adds a Copy diagnostics button in Settings. It copies the app version, runtime and background state, watchdog and recovery events, recent agent events, and the end of the runtime log. No runtime changes. Docs fixes: removed the API Fallback Mode claim from the README and corrected the changelog version order.",
+          "downloadURL": "https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.9/DeepSeekAgent-1.0.9.ipa",
+          "size": 26506867
+        },
+        {
           "version": "1.0.8",
           "date": "2026-12-20",
           "localizedDescription": "Version 1.0.8. Remove silent audio background running; the background setting now offers only Off and Location. Background mode now keeps the whole app and bridge running instead of only saving sockets. Location mode keeps the runtime alive with no time limit; without location the app holds background time and saves sockets only when it ends. A watchdog checks and recovers the bridge while hidden. Start the agent without sending a prompt, and use Send Prompt to send the system prompt. Includes /pip for Python packages and /install, /download, /wait commands.",
