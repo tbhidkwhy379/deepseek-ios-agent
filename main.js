@@ -291,6 +291,7 @@
             <div id="da-token-note">GitHub token: checking…</div>
             <div id="da-set-actions">
               <button id="da-runtime-log" type="button">Runtime log</button>
+              <button id="da-copy-diagnostics" type="button">Copy diagnostics</button>
               <button id="da-token-clear" type="button">Clear token</button>
             </div>
             <label>Extra instructions (optional)<textarea id="da-set-custom" rows="3" placeholder="Extra rules for the agent"></textarea></label>
@@ -384,20 +385,69 @@
         clearInterval(logTimer);
         logTimer = null;
       };
+      const copyText = async (text, okMsg) => {
+        try {
+          await navigator.clipboard.writeText(text);
+          toast(okMsg);
+          return;
+        } catch (e) {}
+        const ta = document.createElement("textarea");
+        ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+        document.body.appendChild(ta); ta.select();
+        try { document.execCommand("copy"); toast(okMsg); } catch { toast("Copy failed."); }
+        document.body.removeChild(ta);
+      };
       root.querySelector("#da-runtime-log").addEventListener("click", openRuntimeLog);
       root.querySelector("#da-log-close").addEventListener("click", closeRuntimeLog);
       root.querySelector("#da-log-copy").addEventListener("click", async () => {
-        const text = logText.textContent || "";
-        try {
-          await navigator.clipboard.writeText(text);
-          toast("Runtime log copied.");
-        } catch (e) {
-          const ta = document.createElement("textarea");
-          ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
-          document.body.appendChild(ta); ta.select();
-          try { document.execCommand("copy"); toast("Runtime log copied."); } catch {}
-          document.body.removeChild(ta);
+        await copyText(logText.textContent || "", "Runtime log copied.");
+      });
+      root.querySelector("#da-copy-diagnostics").addEventListener("click", async () => {
+        const lines = [];
+        lines.push("DeepSeek Agent diagnostics");
+        lines.push("time: " + new Date().toISOString());
+        let rt = null;
+        if (nativeHandler()) {
+          const [runtime, bg, antiDim] = await Promise.all([
+            nativeCall({ action: "runtimeStatus" }),
+            nativeCall({ action: "getBackground" }),
+            nativeCall({ action: "getAntiDim" }),
+          ]);
+          rt = runtime;
+          if (rt) {
+            lines.push("app: " + (rt.appVersion || "?") + " (" + (rt.build || "?") + ")");
+            lines.push("runtime: " + (rt.state || "?"));
+            lines.push("kernelRunning: " + !!rt.running);
+            lines.push("bridge: " + (rt.bridge || "?"));
+            lines.push("tokenSaved: " + !!rt.tokenSaved);
+            lines.push("backgroundMode: " + (rt.backgroundMode || "?"));
+            lines.push("inBackground: " + !!rt.inBackground);
+            lines.push("socketsSaved: " + !!rt.socketsSaved);
+            lines.push("watchdogActive: " + !!rt.watchdogActive);
+            lines.push("recoveryInFlight: " + !!rt.recoveryInFlight);
+          }
+          if (bg) lines.push("background: " + JSON.stringify(bg));
+          if (antiDim) lines.push("keepScreenAwake: " + !!antiDim.enabled);
+        } else {
+          lines.push("runtime: not in the iOS app");
         }
+        try {
+          const h = await bridgeHealth();
+          lines.push("bridgeHealth: " + (h.ok ? "ok" : "fail") + (h.error ? " (" + h.error + ")" : ""));
+        } catch (e) {
+          lines.push("bridgeHealth: fail (" + String((e && e.message) || e) + ")");
+        }
+        lines.push("agent: " + JSON.stringify({
+          started: A.started, promptSent: A.promptSent, running: A.running,
+          status: A.status, turns: A.turns, compactCount: A.compactCount, stop: A.stop,
+        }));
+        lines.push("nativeEvents:");
+        ((rt && rt.events) || []).forEach((e) => lines.push("  " + e));
+        lines.push("agentEvents:");
+        _diag.slice(-60).forEach((e) => lines.push("  " + e.iso + " " + e.event + (e.data ? " " + JSON.stringify(e.data) : "")));
+        lines.push("runtimeLogTail:");
+        lines.push(((rt && rt.log) ? String(rt.log) : "").split("\n").slice(-80).join("\n") || "(empty)");
+        await copyText(lines.join("\n"), "Diagnostics copied.");
       });
       const fillSettings = () => {
         fEnabled.checked = SET.enabled;

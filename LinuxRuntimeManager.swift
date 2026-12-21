@@ -117,6 +117,15 @@ final class LinuxRuntimeManager: ObservableObject {
     private var recoveryWaiters: [([String: Any]) -> Void] = []
     private var recoveryAttempt = 0
     private var recoveryGeneration = 0
+    private var events: [String] = []
+
+    /// Adds one timestamped lifecycle event for the Copy diagnostics button.
+    private func note(_ event: String) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        events.append("\(formatter.string(from: Date())) \(event)")
+        if events.count > 120 { events.removeFirst(events.count - 120) }
+    }
 
     private init() {
         da_ish_set_log_handler { [weak self] text in
@@ -157,8 +166,10 @@ final class LinuxRuntimeManager: ObservableObject {
         beginBackgroundTask()
         startBackgroundWatchdog()
         if backgroundMode == "location" {
+            note("background entered (mode: \(backgroundMode))")
             appendLog("[linux] App in background. Location mode keeps the app and bridge running.\n")
         } else {
+            note("background entered (mode: off)")
             appendLog("[linux] App in background. Keeping the app and bridge alive while iOS allows it.\n")
         }
     }
@@ -171,6 +182,9 @@ final class LinuxRuntimeManager: ObservableObject {
         if socketsSaved {
             da_ish_on_resume()
             socketsSaved = false
+            note("foreground returned; sockets reopened")
+        } else {
+            note("foreground returned")
         }
         appendLog("[linux] App is back. Checking the bridge…\n")
         recoverBridge { _ in }
@@ -193,9 +207,11 @@ final class LinuxRuntimeManager: ObservableObject {
         guard wasInBackground, backgroundMode != "location", da_ish_is_running() else { return }
         stopBackgroundWatchdog()
         cancelRecovery()
+        note("background time expired")
         if !socketsSaved {
             da_ish_on_suspend()
             socketsSaved = true
+            note("bridge sockets saved")
             appendLog("[linux] Background time ended. Bridge sockets saved until the app returns.\n")
         }
     }
@@ -235,9 +251,11 @@ final class LinuxRuntimeManager: ObservableObject {
                       self.wasInBackground,
                       generation == self.watchdogGeneration,
                       da_ish_is_running() else { return }
+                self.note("watchdog: bridge probe failed")
                 if self.socketsSaved {
                     da_ish_on_resume()
                     self.socketsSaved = false
+                    self.note("watchdog: sockets reopened")
                 }
                 self.recoverBridge { _ in }
             }
@@ -263,6 +281,7 @@ final class LinuxRuntimeManager: ObservableObject {
         recoveryInFlight = true
         recoveryAttempt = 0
         recoveryGeneration &+= 1
+        note("recovery requested")
         attemptRecovery(generation: recoveryGeneration)
     }
 
@@ -276,6 +295,7 @@ final class LinuxRuntimeManager: ObservableObject {
                     let message = self.recoveryAttempt == 0
                         ? "Bridge is ready again on 127.0.0.1:8765."
                         : "Bridge recovered on 127.0.0.1:8765."
+                    self.note("recovery ok\(self.recoveryAttempt > 0 ? " after retries" : "") (attempt \(self.recoveryAttempt))")
                     self.markBridgeReadyIfNeeded(message)
                     self.finishRecovery(ok: true)
                     return
@@ -284,10 +304,12 @@ final class LinuxRuntimeManager: ObservableObject {
                     if da_ish_is_running() {
                         da_ish_on_resume()
                     }
+                    self.note("recovery failed after \(self.recoveryAttempt) retries")
                     self.finishRecovery(ok: false)
                     return
                 }
                 self.recoveryAttempt += 1
+                self.note("recovery retry \(self.recoveryAttempt): reopening sockets")
                 if da_ish_is_running() {
                     da_ish_on_resume()
                 }
@@ -307,6 +329,7 @@ final class LinuxRuntimeManager: ObservableObject {
     }
 
     private func cancelRecovery() {
+        if recoveryInFlight { note("recovery cancelled") }
         recoveryGeneration &+= 1
         recoveryInFlight = false
         let waiters = recoveryWaiters
@@ -631,6 +654,7 @@ final class LinuxRuntimeManager: ObservableObject {
     // MARK: - Status for the web UI
 
     func status() -> [String: Any] {
+        let info = Bundle.main.infoDictionary
         return [
             "state": state.label,
             "log": log,
@@ -638,6 +662,14 @@ final class LinuxRuntimeManager: ObservableObject {
             "workspace": workspaceURL.path,
             "running": da_ish_is_running(),
             "tokenSaved": hasGitHubToken(),
+            "appVersion": info?["CFBundleShortVersionString"] as? String ?? "?",
+            "build": info?["CFBundleVersion"] as? String ?? "?",
+            "backgroundMode": backgroundMode,
+            "inBackground": wasInBackground,
+            "socketsSaved": socketsSaved,
+            "watchdogActive": backgroundWatchdog != nil,
+            "recoveryInFlight": recoveryInFlight,
+            "events": events,
         ]
     }
 }

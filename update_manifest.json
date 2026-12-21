@@ -1,7 +1,7 @@
 {
-  "appVersion": "1.0.8",
+  "appVersion": "1.0.9",
   "manifestVersion": 1,
-  "minBinaryVersion": "1.0.8",
+  "minBinaryVersion": "1.0.9",
   "files": [
     {
       "id": "da_bridge",
@@ -39,8 +39,8 @@
       "id": "main",
       "remotePath": "main.js",
       "localRelPath": "main.js",
-      "sha256": "35dc19325f0b7cc442c24729ceaa8649148d9ac615cec3da8ba1f9519c7ab2e2",
-      "size": 83340,
+      "sha256": "1bdd306dd9a1cbba14b0f4a4003923b30632ebcbeaa2ba0f8ff87e1b918e13f3",
+      "size": 85939,
       "restartRequired": false
     },
     {

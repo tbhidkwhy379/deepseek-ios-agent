@@ -11,6 +11,7 @@ Credit to Claude and Freebuff. The Linux shell is based on [iSH](https://github.
 - **Working pip.** The rootfs sets `break-system-packages = true` in `/etc/pip.conf` and links `pip` to `pip3` if it is missing. `ca-certificates` and DNS (`/etc/resolv.conf`) are set up so HTTPS works for `pip install`, `npm`, and `git clone`. Use `/pip <package...>` to install Python packages and wait for the result. For compiled pip packages, run `apk add build-base python3-dev` in a `/linux` command.
 - **Shared workspace.** The guest's `/workspace` is the app's `Documents/workspace` folder. The Files app, the Linux shell, `da_bridge.py`, the agent's `/file` attachments and **Clear all files** all use that same folder.
 - **Runtime log.** Open ⚙ Settings and tap **Runtime log** to watch Linux boot output and first-start package installation live.
+- **Copy diagnostics.** Open ⚙ Settings and tap **Copy diagnostics** to copy the app version, runtime state, background state, watchdog and recovery events, agent events and the end of the runtime log. Paste it into a bug report. No tokens or files are included.
 - **GitHub access token.** Paste a token in ⚙ Settings. It is stored in the iOS Keychain and sent only to the local bridge for `/github` (`git push`, `gh`). The bridge hides it from command output and never shows it to the AI. Use a token with `repo` access, plus `workflow` if the agent edits workflow files, or a fine-grained token for the repositories you want.
 - **Saved DeepSeek login.** Your DeepSeek session cookies and local storage are saved securely in the iOS Keychain (with a private file fallback). They are restored on launch, so updating the IPA does not log you out.
 - **Agent inside DeepSeek.** The draggable 🤖 Agent panel reads command blocks, runs them through the local bridge, and returns results that start with `Result:`. Command results use `/py`, `/node`, `/linux`, `/github`, `/file` and `/compact`. **Start** starts the runtime and session without sending a prompt. **Send Prompt** sends the system prompt to DeepSeek at any time when idle.
@@ -26,10 +27,10 @@ Credit to Claude and Freebuff. The Linux shell is based on [iSH](https://github.
 
 ## Download
 
-Latest release: **Version 1.0.8** — https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/tag/v1.0.8
+Latest release: **Version 1.0.9** — https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/tag/v1.0.9
 
-- [DeepSeekAgent-1.0.8.ipa](https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.8/DeepSeekAgent-1.0.8.ipa) — the unsigned app file.
-- [deepseek-ios-agent-1.0.8-source.zip](https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.8/deepseek-ios-agent-1.0.8-source.zip) — the complete source code, including the vendored iSH core.
+- [DeepSeekAgent-1.0.9.ipa](https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.9/DeepSeekAgent-1.0.9.ipa) — the unsigned app file.
+- [deepseek-ios-agent-1.0.9-source.zip](https://github.com/tbhidkwhy379/deepseek-ios-agent/releases/download/v1.0.9/deepseek-ios-agent-1.0.9-source.zip) — the complete source code, including the vendored iSH core.
 
 Older versions are still here: https://github.com/tbhidkwhy379/deepseek-ios-agent/releases
 
@@ -99,7 +100,7 @@ apk add github-cli              # gh command
 | `/pip <package...>` | Runs `pip install` for Python packages (and `-r requirements.txt`) and waits for completion. |
 ## Disclaimer & Terms of Service
 
-This project is an independent, non-commercial tool provided for educational and personal use only. Users are responsible for complying with DeepSeek's Terms of Service and applicable usage policies. Automated interaction with consumer web interfaces may result in rate limiting, CAPTCHAs, or account restrictions—if you run heavy or continuous agent workflows, toggle on **API Fallback Mode** and use an official API key.
+This project is an independent, non-commercial tool provided for educational and personal use only. Users are responsible for complying with DeepSeek's Terms of Service and applicable usage policies. Automated interaction with consumer web interfaces may result in rate limiting, CAPTCHAs, or account restrictions. Use light and careful workflows.
 
 ## License
 
